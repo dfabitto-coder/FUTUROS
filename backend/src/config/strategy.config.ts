@@ -1,6 +1,68 @@
-import { InstrumentInfo, Sector, StrategyConfig } from '../types/index.ts';
+import { InstrumentInfo, RiskProfile, Sector, StrategyConfig } from '../types/index.ts';
+
+export const RISK_PROFILES: Record<
+  RiskProfile,
+  {
+    id: RiskProfile;
+    label: string;
+    config: Partial<StrategyConfig>;
+  }
+> = {
+  conservador: {
+    id: 'conservador',
+    label: 'Conservador',
+    config: {
+      riskProfile: 'conservador',
+      riskPercent: 0.5,
+      maxTotalOpenPositions: 2,
+      stopLossPercent: 1.0,
+      takeProfitPercent: 2.0,
+      trailingStopPercent: 0.5,
+      breakEvenTriggerPercent: 0.6,
+      maxDailyLossPercentDemo: 1.5,
+      maxDailyLossPercentLive: 1.0,
+      maxOpenPositionsPerSector: 1,
+      maxConsecutiveLosses: 2,
+    },
+  },
+  normal: {
+    id: 'normal',
+    label: 'Normal',
+    config: {
+      riskProfile: 'normal',
+      riskPercent: 1.0,
+      maxTotalOpenPositions: 4,
+      stopLossPercent: 2.0,
+      takeProfitPercent: 4.0,
+      trailingStopPercent: 1.0,
+      breakEvenTriggerPercent: 1.2,
+      maxDailyLossPercentDemo: 3.0,
+      maxDailyLossPercentLive: 1.5,
+      maxOpenPositionsPerSector: 2,
+      maxConsecutiveLosses: 3,
+    },
+  },
+  arriesgado: {
+    id: 'arriesgado',
+    label: 'Arriesgado',
+    config: {
+      riskProfile: 'arriesgado',
+      riskPercent: 2.0,
+      maxTotalOpenPositions: 6,
+      stopLossPercent: 3.0,
+      takeProfitPercent: 6.0,
+      trailingStopPercent: 1.5,
+      breakEvenTriggerPercent: 1.8,
+      maxDailyLossPercentDemo: 6.0,
+      maxDailyLossPercentLive: 3.0,
+      maxOpenPositionsPerSector: 3,
+      maxConsecutiveLosses: 4,
+    },
+  },
+};
 
 export const DEFAULT_STRATEGY_CONFIG: StrategyConfig = {
+  riskProfile: 'normal',
   activeStrategyId: 'ema_rsi',
   emaFast: 20,
   emaSlow: 50,
@@ -19,12 +81,12 @@ export const DEFAULT_STRATEGY_CONFIG: StrategyConfig = {
   atrMaxPercentile: 80,
   inverseAtrSizing: true,
   riskPercent: 1.0,
-  stopLossPercent: 1.5,
-  takeProfitPercent: 3.0,
+  stopLossPercent: 2.0,
+  takeProfitPercent: 4.0,
   trailingStopEnabled: true,
-  trailingStopPercent: 0.8,
+  trailingStopPercent: 1.0,
   breakEvenEnabled: true,
-  breakEvenTriggerPercent: 1.0,
+  breakEvenTriggerPercent: 1.2,
   minTimeBetweenTradesMs: 5 * 60 * 1000, // 5 minutes
   // Risk & Kill Switch limits
   maxDailyLossPercentDemo: 3.0,

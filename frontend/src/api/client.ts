@@ -6,6 +6,7 @@ import {
   MarketRegime,
   OrderRecord,
   Position,
+  RiskProfile,
   StrategyConfig,
   StrategyProposal,
   TradingMode,
@@ -105,6 +106,14 @@ export const botApi = {
       method: 'POST',
       body: JSON.stringify({ mode, confirmationText }),
     }),
+  setRiskProfile: (profile: RiskProfile) =>
+    apiRequest<{ ok: boolean; profile: RiskProfile; config: StrategyConfig; message: string }>(
+      '/api/bot/risk-profile',
+      {
+        method: 'POST',
+        body: JSON.stringify({ profile }),
+      }
+    ),
   updateConfig: (partial: Partial<StrategyConfig>) =>
     apiRequest<{ ok: boolean; config: StrategyConfig; message: string }>('/api/bot/config', {
       method: 'PUT',
@@ -180,10 +189,12 @@ export const botApi = {
     instId: string;
     timeframe: string;
     candlesCount: number;
+    riskProfile?: RiskProfile;
     customParams?: Partial<StrategyConfig>;
   }) =>
     apiRequest<{
       ok: boolean;
+      riskProfile?: RiskProfile;
       result: {
         id: string;
         instId: string;
@@ -216,6 +227,43 @@ export const botApi = {
         }>;
       };
     }>('/api/proposals/backtest', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+  compareRiskProfiles: (params: {
+    instId: string;
+    timeframe: string;
+    candlesCount: number;
+  }) =>
+    apiRequest<{
+      ok: boolean;
+      instId: string;
+      timeframe: string;
+      candlesCount: number;
+      bestProfile: RiskProfile;
+      comparisons: Array<{
+        profile: RiskProfile;
+        label: string;
+        params: {
+          riskPercent: number;
+          maxTotalOpenPositions: number;
+          stopLossPercent: number;
+          takeProfitPercent: number;
+        };
+        metrics: {
+          profitFactor: number;
+          maxDrawdownPercent: number;
+          sharpeRatio: number;
+          winratePercent: number;
+          totalTrades: number;
+          winningTrades: number;
+          losingTrades: number;
+          netPnlUsdt: number;
+          netPnlPercent: number;
+          regimeDetected: MarketRegime;
+        };
+      }>;
+    }>('/api/proposals/compare-profiles', {
       method: 'POST',
       body: JSON.stringify(params),
     }),

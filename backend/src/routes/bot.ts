@@ -3,7 +3,7 @@ import { AuthenticatedRequest, createRateLimiter, requireAuth } from '../auth/au
 import { botEngine } from '../bot/botEngine.ts';
 import { strategyEngine } from '../bot/strategyEngine.ts';
 import { upstash } from '../services/upstashClient.ts';
-import { StrategyConfig, TradingMode } from '../types/index.ts';
+import { RiskProfile, StrategyConfig, TradingMode } from '../types/index.ts';
 
 export const botRouter = Router();
 const controlLimiter = createRateLimiter(30, 60_000);
@@ -56,6 +56,16 @@ botRouter.post('/mode', controlLimiter, async (req: AuthenticatedRequest, res: R
     req.user!.email,
     mode,
     confirmationText
+  );
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+botRouter.post('/risk-profile', controlLimiter, async (req: AuthenticatedRequest, res: Response) => {
+  const { profile } = req.body as { profile: RiskProfile };
+  const result = await botEngine.applyRiskProfile(
+    req.user!.userId,
+    req.user!.email,
+    profile
   );
   res.status(result.ok ? 200 : 400).json(result);
 });

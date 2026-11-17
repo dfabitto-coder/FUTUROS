@@ -7,7 +7,8 @@ import { runBacktestSimulation } from '../backtest/backtester.ts';
 import { runGridSearchOptimization } from '../backtest/optimizer.ts';
 import { runWalkForwardValidation } from '../backtest/walkForward.ts';
 import { metaController } from '../strategy/metaController.ts';
-import { StrategyConfig } from '../types/index.ts';
+import { RISK_PROFILES } from '../config/strategy.config.ts';
+import { RiskProfile, StrategyConfig } from '../types/index.ts';
 
 export const proposalsRouter = Router();
 
@@ -20,15 +21,18 @@ proposalsRouter.get('/', async (req: AuthenticatedRequest, res: Response) => {
 
 proposalsRouter.post('/backtest', async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { instId, timeframe, candlesCount, customParams } = req.body as {
+    const { instId, timeframe, candlesCount, riskProfile, customParams } = req.body as {
       instId?: string;
       timeframe?: string;
       candlesCount?: number;
+      riskProfile?: RiskProfile;
       customParams?: Partial<StrategyConfig>;
     };
     const baseConfig = botEngine.getConfig();
+    const profileConfig = riskProfile && RISK_PROFILES[riskProfile] ? RISK_PROFILES[riskProfile].config : {};
     const mergedConfig: StrategyConfig = {
       ...baseConfig,
+      ...profileConfig,
       ...(customParams || {}),
     };
 
@@ -39,13 +43,81 @@ proposalsRouter.post('/backtest', async (req: AuthenticatedRequest, res: Respons
       candlesCount: candlesCount || 300,
     });
 
+    const profileLabel =
+      riskProfile && RISK_PROFILES[riskProfile]
+        ? RISK_PROFILES[riskProfile].label
+        : RISK_PROFILES[mergedConfig.riskProfile || 'normal']?.label || 'Normal';
+
     await botEngine.log(
       'INFO',
       'Backtester',
-      `Backtest completado en ${result.instId} (${result.timeframe}): PF=${result.metrics.profitFactor}, Retorno=${result.metrics.netPnlPercent}%, Winrate=${result.metrics.winratePercent}% (${result.metrics.totalTrades} trades)`
+      `Backtest [${profileLabel}] completado en ${result.instId} (${result.timeframe}): PF=${result.metrics.profitFactor}, Retorno=${result.metrics.netPnlPercent}%, Winrate=${result.metrics.winratePercent}% (${result.metrics.totalTrades} trades)`
     );
 
-    res.json({ ok: true, result });
+    res.json({ ok: true, result, riskProfile: mergedConfig.riskProfile || 'normal' });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+proposalsRouter.post('/compare-profiles', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { instId, timeframe, candlesCount } = req.body as {
+      instId?: string;
+      timeframe?: string;
+      candlesCount?: number;
+    };
+    const baseConfig = botEngine.getConfig();
+    const targetInstId = instId || 'BTC-USDT-SWAP';
+    const targetTf = timeframe || baseConfig.executionTimeframe;
+    const count = candlesCount || 300;
+
+    const profiles: RiskProfile[] = ['conservador', 'normal', 'arriesgado'];
+    const comparisons = [];
+
+    for (const prof of profiles) {
+      const profileDef = RISK_PROFILES[prof];
+      const mergedConfig: StrategyConfig = {
+        ...baseConfig,
+        ...profileDef.config,
+      };
+      const bt = await runBacktestSimulation({
+        instId: targetInstId,
+        timeframe: targetTf,
+        config: mergedConfig,
+        candlesCount: count,
+      });
+      comparisons.push({
+        profile: prof,
+        label: profileDef.label,
+        params: {
+          riskPercent: profileDef.config.riskPercent!,
+          maxTotalOpenPositions: profileDef.config.maxTotalOpenPositions!,
+          stopLossPercent: profileDef.config.stopLossPercent!,
+          takeProfitPercent: profileDef.config.takeProfitPercent!,
+        },
+        metrics: bt.metrics,
+      });
+    }
+
+    const best = [...comparisons].sort(
+      (a, b) => b.metrics.netPnlPercent - a.metrics.netPnlPercent
+    )[0];
+
+    await botEngine.log(
+      'INFO',
+      'Backtester',
+      `Comparativa de Perfiles completada en ${targetInstId} (${targetTf}): Mejor perfil histórico = ${best.label} (${best.metrics.netPnlPercent >= 0 ? '+' : ''}${best.metrics.netPnlPercent}%)`
+    );
+
+    res.json({
+      ok: true,
+      instId: targetInstId,
+      timeframe: targetTf,
+      candlesCount: count,
+      bestProfile: best.profile,
+      comparisons,
+    });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }

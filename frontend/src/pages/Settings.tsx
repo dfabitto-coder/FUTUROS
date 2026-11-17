@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { KeyRound, ShieldAlert, Activity, Globe, Sliders } from 'lucide-react';
 import { FullBotSnapshot, StrategyConfig, TradingMode } from '../types/index.ts';
 import { botApi } from '../api/client.ts';
+import { RiskProfileSelector } from '../components/RiskProfileSelector.tsx';
+import { NotificationsPage } from './Notifications.tsx';
 
 interface Props {
   snapshot: FullBotSnapshot;
@@ -58,6 +60,10 @@ export const SettingsPage: React.FC<Props> = ({
   const [feedback, setFeedback] = useState<string | null>(null);
 
   useEffect(() => {
+    setRiskForm(config);
+  }, [config]);
+
+  useEffect(() => {
     void botApi.getCredentialsStatus().then(setCredStatus);
     void botApi.getHealthDetailed().then(setHealthInfo);
   }, []);
@@ -109,15 +115,25 @@ export const SettingsPage: React.FC<Props> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       {feedback && (
         <div className="rounded border border-emerald-500/40 bg-emerald-950/20 px-4 py-2.5 text-xs text-emerald-300 font-mono">
           {feedback}
         </div>
       )}
 
-      {/* Environment Selector & Modo Autónomo (Auto-Resume) Visual Switch */}
-      <div className="rounded-lg border border-slate-800 bg-[#111827] p-5 space-y-4">
+      {/* 1. Selector de Perfil de Riesgo: [ Conservador ] | [ Normal ] | [ Arriesgado ] */}
+      <RiskProfileSelector
+        config={config}
+        onRefresh={onRefresh}
+        onFeedback={(msg) => setFeedback(msg)}
+      />
+
+      {/* 2. Configuración de Telegram (Integrado en Ajustes) */}
+      <NotificationsPage />
+
+      {/* 3. Entorno de Ejecución OKX y Modo Autónomo */}
+      <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <h2 className="text-base font-semibold text-slate-100 flex items-center gap-2">
@@ -126,12 +142,11 @@ export const SettingsPage: React.FC<Props> = ({
             </h2>
             <p className="text-xs text-slate-400">
               En modo DEMO el cliente inyecta <code className="font-mono">x-simulated-trading: 1</code> y conecta a{' '}
-              <code className="font-mono">wss://wspap.okx.com:8443</code>. El cambio a REAL es directo sin bloqueo de confirmación manual.
+              <code className="font-mono">wss://wspap.okx.com:8443</code>.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            {/* Visual Switch: Modo Autónomo (Auto-Resume) - Enabled by default */}
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
               role="switch"
@@ -212,11 +227,11 @@ export const SettingsPage: React.FC<Props> = ({
         </div>
       </div>
 
+      {/* 4. Credenciales API OKX y Watchlist Multi-Par */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Encrypted OKX Credentials Form */}
         <form
           onSubmit={handleSaveCredentials}
-          className="rounded-lg border border-slate-800 bg-[#111827] p-5 space-y-4"
+          className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 space-y-4"
         >
           <div className="flex items-center justify-between border-b border-slate-800 pb-3">
             <div>
@@ -253,12 +268,12 @@ export const SettingsPage: React.FC<Props> = ({
           {credStatus && (
             <div className="grid grid-cols-2 gap-3 text-xs font-mono bg-[#0B0F17] p-3 rounded border border-slate-800">
               <div>
-                <div className="text-slate-400 font-sans">Estado Credenciales DEMO:</div>
-                <div className="text-emerald-400">{credStatus.demoMaskedKey}</div>
+                <div className="text-slate-400 font-sans">Estado DEMO:</div>
+                <div className="text-emerald-400 truncate">{credStatus.demoMaskedKey}</div>
               </div>
               <div>
-                <div className="text-slate-400 font-sans">Estado Credenciales REAL:</div>
-                <div className={credStatus.liveConfigured ? 'text-amber-400' : 'text-slate-500'}>
+                <div className="text-slate-400 font-sans">Estado REAL:</div>
+                <div className={`truncate ${credStatus.liveConfigured ? 'text-amber-400' : 'text-slate-500'}`}>
                   {credStatus.liveMaskedKey}
                 </div>
               </div>
@@ -313,19 +328,18 @@ export const SettingsPage: React.FC<Props> = ({
             type="submit"
             className="w-full py-2 px-4 rounded bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition-colors"
           >
-            Cifrar con AES-256-GCM y Guardar Credenciales ({credMode.toUpperCase()})
+            Guardar Credenciales ({credMode.toUpperCase()})
           </button>
         </form>
 
-        {/* Multi-Pair Watchlist & Sector Mapping */}
-        <div className="rounded-lg border border-slate-800 bg-[#111827] p-5 space-y-4">
+        <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 space-y-4">
           <div className="border-b border-slate-800 pb-3">
             <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
               <Globe className="h-4 w-4 text-emerald-400" />
-              Watchlist Multi-Par y Mapa Sectorial
+              Watchlist Multi-Par
             </h3>
             <p className="text-xs text-slate-400">
-              Selecciona los instrumentos perpetuos a monitorear. RiskManager filtra por sector y correlación de Pearson.
+              Selecciona los instrumentos perpetuos que el motor evaluará automáticamente.
             </p>
           </div>
 
@@ -352,33 +366,92 @@ export const SettingsPage: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Kill Switches & Multi-Pair Risk Thresholds */}
+      {/* 5. Límites de Kill Switch Adaptados al Perfil */}
       <form
         onSubmit={handleSaveRiskLimits}
-        className="rounded-lg border border-slate-800 bg-[#111827] p-5 space-y-4"
+        className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 space-y-4"
       >
-        <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
           <div>
             <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
               <Sliders className="h-4 w-4 text-emerald-400" />
-              Límites de Riesgo y Kill Switches (8 Reglas Deterministas)
+              Límites de Seguridad y Kill Switches (Adaptados al Perfil)
             </h3>
             <p className="text-xs text-slate-400">
-              Configuración persistida en Upstash Redis
+              Se ajustan automáticamente al cambiar entre Conservador, Normal y Arriesgado, o puedes personalizarlos.
             </p>
           </div>
           <button
             type="submit"
-            className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded transition-colors whitespace-nowrap"
+            className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded transition-colors whitespace-nowrap self-start sm:self-auto"
           >
-            Guardar Límites de Riesgo
+            Guardar Límites
           </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
           <div>
             <label className="block text-slate-400 mb-1">
-              1. Pérdida Diaria Máx DEMO (%)
+              Riesgo por Operación (%)
+            </label>
+            <input
+              type="number"
+              step="0.1"
+              value={riskForm.riskPercent}
+              onChange={(e) =>
+                setRiskForm({ ...riskForm, riskPercent: Number(e.target.value) })
+              }
+              className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
+            />
+          </div>
+
+          <div>
+            <label className="block text-slate-400 mb-1">
+              Máx Posiciones Abiertas
+            </label>
+            <input
+              type="number"
+              value={riskForm.maxTotalOpenPositions}
+              onChange={(e) =>
+                setRiskForm({ ...riskForm, maxTotalOpenPositions: Number(e.target.value) })
+              }
+              className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
+            />
+          </div>
+
+          <div>
+            <label className="block text-slate-400 mb-1">
+              Stop-Loss (%)
+            </label>
+            <input
+              type="number"
+              step="0.1"
+              value={riskForm.stopLossPercent}
+              onChange={(e) =>
+                setRiskForm({ ...riskForm, stopLossPercent: Number(e.target.value) })
+              }
+              className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
+            />
+          </div>
+
+          <div>
+            <label className="block text-slate-400 mb-1">
+              Take-Profit (%)
+            </label>
+            <input
+              type="number"
+              step="0.1"
+              value={riskForm.takeProfitPercent}
+              onChange={(e) =>
+                setRiskForm({ ...riskForm, takeProfitPercent: Number(e.target.value) })
+              }
+              className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
+            />
+          </div>
+
+          <div>
+            <label className="block text-slate-400 mb-1">
+              Pérdida Diaria Máx DEMO (%)
             </label>
             <input
               type="number"
@@ -393,7 +466,7 @@ export const SettingsPage: React.FC<Props> = ({
 
           <div>
             <label className="block text-slate-400 mb-1">
-              1b. Pérdida Diaria Máx REAL (%)
+              Pérdida Diaria Máx REAL (%)
             </label>
             <input
               type="number"
@@ -408,35 +481,7 @@ export const SettingsPage: React.FC<Props> = ({
 
           <div>
             <label className="block text-slate-400 mb-1">
-              2. Máx Órdenes por Hora (maxOrdersPerHour)
-            </label>
-            <input
-              type="number"
-              value={riskForm.maxOrdersPerHour}
-              onChange={(e) =>
-                setRiskForm({ ...riskForm, maxOrdersPerHour: Number(e.target.value) })
-              }
-              className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
-            />
-          </div>
-
-          <div>
-            <label className="block text-slate-400 mb-1">
-              5. Máx Posiciones Abiertas Globales
-            </label>
-            <input
-              type="number"
-              value={riskForm.maxTotalOpenPositions}
-              onChange={(e) =>
-                setRiskForm({ ...riskForm, maxTotalOpenPositions: Number(e.target.value) })
-              }
-              className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
-            />
-          </div>
-
-          <div>
-            <label className="block text-slate-400 mb-1">
-              Máx Posiciones por Sector (L1/DeFi/Memes)
+              Máx Posiciones por Sector
             </label>
             <input
               type="number"
@@ -450,22 +495,7 @@ export const SettingsPage: React.FC<Props> = ({
 
           <div>
             <label className="block text-slate-400 mb-1">
-              7. Límite Correlación Pearson (100 velas)
-            </label>
-            <input
-              type="number"
-              step="0.05"
-              value={riskForm.correlationRiskLimit}
-              onChange={(e) =>
-                setRiskForm({ ...riskForm, correlationRiskLimit: Number(e.target.value) })
-              }
-              className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
-            />
-          </div>
-
-          <div>
-            <label className="block text-slate-400 mb-1">
-              8. Pérdidas Consecutivas (Cooldown)
+              Pérdidas Consecutivas (Cooldown)
             </label>
             <input
               type="number"
@@ -476,33 +506,19 @@ export const SettingsPage: React.FC<Props> = ({
               className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
             />
           </div>
-
-          <div>
-            <label className="block text-slate-400 mb-1">
-              Horas de Cooldown en PAUSED
-            </label>
-            <input
-              type="number"
-              value={riskForm.cooldownHours}
-              onChange={(e) =>
-                setRiskForm({ ...riskForm, cooldownHours: Number(e.target.value) })
-              }
-              className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
-            />
-          </div>
         </div>
       </form>
 
-      {/* Detailed Health Check Panel (/health/detailed) */}
+      {/* Diagnóstico de Salud */}
       {healthInfo && (
-        <div className="rounded-lg border border-slate-800 bg-[#111827] p-5 space-y-3">
+        <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 space-y-3">
           <div className="flex items-center justify-between border-b border-slate-800 pb-3">
             <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
               <Activity className="h-4 w-4 text-emerald-400" />
-              Diagnóstico de Salud del Sistema (GET /health &amp; GET /health/detailed)
+              Diagnóstico de Salud del Sistema
             </h3>
             <span className="text-xs font-mono text-emerald-400">
-              Estado: {healthInfo.status} · Uptime: {healthInfo.uptimeSeconds}s
+              {healthInfo.status} · Uptime: {healthInfo.uptimeSeconds}s
             </span>
           </div>
 
@@ -517,11 +533,11 @@ export const SettingsPage: React.FC<Props> = ({
             <div className="p-3 rounded border border-slate-800 bg-[#0B0F17]">
               <div className="text-slate-400 font-sans">OKX WebSocket</div>
               <div className="mt-1 text-slate-100 truncate" title={healthInfo.okxWebSocket.endpoint}>
-                {healthInfo.okxWebSocket.connected ? 'ACTIVO' : 'CAÍDO'} ({healthInfo.okxWebSocket.endpoint})
+                {healthInfo.okxWebSocket.connected ? 'ACTIVO' : 'CAÍDO'}
               </div>
             </div>
             <div className="p-3 rounded border border-slate-800 bg-[#0B0F17]">
-              <div className="text-slate-400 font-sans">Memoria Node.js (RSS / Heap)</div>
+              <div className="text-slate-400 font-sans">Memoria Node.js</div>
               <div className="mt-1 text-slate-100">
                 {healthInfo.memoryMb.rss} MB / {healthInfo.memoryMb.heapUsed} MB
               </div>

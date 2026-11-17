@@ -1,7 +1,19 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { FlaskConical, Play, Layers, GitCompare, CheckCircle2, XCircle } from 'lucide-react';
-import { FullBotSnapshot, StrategyProposal } from '../types/index.ts';
+import {
+  FlaskConical,
+  Play,
+  Layers,
+  GitCompare,
+  CheckCircle2,
+  XCircle,
+  Trophy,
+} from 'lucide-react';
+import { FullBotSnapshot, RiskProfile, StrategyProposal } from '../types/index.ts';
 import { botApi } from '../api/client.ts';
+import {
+  RISK_PROFILE_OPTIONS,
+  resolveActiveRiskProfile,
+} from '../components/RiskProfileSelector.tsx';
 
 interface Props {
   snapshot: FullBotSnapshot;
@@ -13,6 +25,9 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
   const [selectedPair, setSelectedPair] = useState(status.activeInstId || 'BTC-USDT-SWAP');
   const [timeframe, setTimeframe] = useState<string>(config.executionTimeframe);
   const [candlesCount, setCandlesCount] = useState(300);
+  const [selectedRiskProfile, setSelectedRiskProfile] = useState<RiskProfile>(
+    resolveActiveRiskProfile(config)
+  );
   const [minTrades, setMinTrades] = useState(20);
   const [inSampleRatio, setInSampleRatio] = useState(0.7);
 
@@ -25,6 +40,7 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
     timeframe: string;
     storageSource: string;
     candlesCount: number;
+    riskProfile?: RiskProfile;
     metrics: {
       profitFactor: number;
       maxDrawdownPercent: number;
@@ -47,6 +63,35 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
       pnlUsdt: number;
       pnlPercent: number;
       exitReason: string;
+    }>;
+  } | null>(null);
+
+  const [profileComparison, setProfileComparison] = useState<{
+    instId: string;
+    timeframe: string;
+    candlesCount: number;
+    bestProfile: RiskProfile;
+    comparisons: Array<{
+      profile: RiskProfile;
+      label: string;
+      params: {
+        riskPercent: number;
+        maxTotalOpenPositions: number;
+        stopLossPercent: number;
+        takeProfitPercent: number;
+      };
+      metrics: {
+        profitFactor: number;
+        maxDrawdownPercent: number;
+        sharpeRatio: number;
+        winratePercent: number;
+        totalTrades: number;
+        winningTrades: number;
+        losingTrades: number;
+        netPnlUsdt: number;
+        netPnlPercent: number;
+        regimeDetected: string;
+      };
     }>;
   } | null>(null);
 
@@ -94,15 +139,52 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
         instId: selectedPair,
         timeframe,
         candlesCount,
+        riskProfile: selectedRiskProfile,
       });
-      setBtResult(res.result);
+      setBtResult({ ...res.result, riskProfile: res.riskProfile || selectedRiskProfile });
+      const label =
+        RISK_PROFILE_OPTIONS.find((o) => o.id === selectedRiskProfile)?.label || selectedRiskProfile;
       setFeedback(
-        `Backtest vela por vela completado (${res.result.candlesCount} velas desde ${res.result.storageSource}).`
+        `Backtest completado con perfil [${label}] (${res.result.candlesCount} velas desde ${res.result.storageSource}).`
       );
     } catch (err) {
       setFeedback(`Error: ${(err as Error).message}`);
     } finally {
       setRunningMode(null);
+    }
+  };
+
+  const handleCompareProfiles = async () => {
+    setRunningMode('compare');
+    setFeedback(null);
+    try {
+      const res = await botApi.compareRiskProfiles({
+        instId: selectedPair,
+        timeframe,
+        candlesCount,
+      });
+      setProfileComparison(res);
+      const bestLabel =
+        RISK_PROFILE_OPTIONS.find((o) => o.id === res.bestProfile)?.label || res.bestProfile;
+      setFeedback(
+        `Comparativa completada: El perfil más rentable históricamente en ${res.instId} (${res.timeframe}) es [${bestLabel}].`
+      );
+    } catch (err) {
+      setFeedback(`Error: ${(err as Error).message}`);
+    } finally {
+      setRunningMode(null);
+    }
+  };
+
+  const handleApplyProfileLive = async (profile: RiskProfile) => {
+    setFeedback(null);
+    try {
+      const res = await botApi.setRiskProfile(profile);
+      setSelectedRiskProfile(profile);
+      setFeedback(res.message);
+      await onRefresh();
+    } catch (err) {
+      setFeedback(`Error: ${(err as Error).message}`);
     }
   };
 
@@ -156,17 +238,17 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
   };
 
   return (
-    <div className="space-y-6">
-      {/* Control Panel for Offline Backtest, Grid Search, and Walk-Forward */}
-      <div className="rounded-lg border border-slate-800 bg-[#111827] p-5 space-y-5">
+    <div className="space-y-6 min-w-0">
+      {/* Control Panel for Offline Backtest, Risk Profile Comparison, Grid Search, and Walk-Forward */}
+      <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 space-y-5">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800 pb-4">
           <div>
             <h2 className="text-base font-semibold text-slate-100 flex items-center gap-2">
               <FlaskConical className="h-4 w-4 text-emerald-400" />
-              Laboratorio Offline: Backtesting, Grid Search y Walk-Forward
+              Laboratorio Offline: Backtesting y Comparador de Perfiles de Riesgo
             </h2>
             <p className="text-xs text-slate-400">
-              Caché caliente en Upstash Redis + Históricos comprimidos Parquet/GZIP en almacenamiento de objetos (R2/S3)
+              Simula y compara los perfiles Conservador, Normal y Arriesgado en el pasado antes de aplicarlos en vivo.
             </p>
           </div>
 
@@ -184,11 +266,21 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
             <button
               type="button"
               disabled={runningMode !== null}
+              onClick={handleCompareProfiles}
+              className="px-3.5 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-40 rounded transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <Trophy className="h-3.5 w-3.5" />
+              {runningMode === 'compare' ? 'Comparando...' : 'Comparar los 3 Perfiles'}
+            </button>
+
+            <button
+              type="button"
+              disabled={runningMode !== null}
               onClick={handleRunOptimizer}
               className="px-3.5 py-2 text-xs font-semibold text-slate-100 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 rounded transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Layers className="h-3.5 w-3.5" />
-              {runningMode === 'optimizer' ? 'Optimizando...' : '2. Grid Search (<=500 comb)'}
+              {runningMode === 'optimizer' ? 'Optimizando...' : 'Grid Search'}
             </button>
 
             <button
@@ -198,8 +290,40 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
               className="px-3.5 py-2 text-xs font-semibold text-slate-100 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 rounded transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <GitCompare className="h-3.5 w-3.5" />
-              {runningMode === 'walkforward' ? 'Validando...' : '3. Walk-Forward (IS/OOS >=60%)'}
+              {runningMode === 'walkforward' ? 'Validando...' : 'Walk-Forward'}
             </button>
+          </div>
+        </div>
+
+        {/* Selector de Perfil de Riesgo para Backtesting: [ Conservador ] | [ Normal ] | [ Arriesgado ] */}
+        <div className="p-3.5 rounded-lg border border-slate-800 bg-[#0B0F17] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="text-xs font-semibold text-slate-200">
+              Perfil de Riesgo para Simulación de Backtest
+            </div>
+            <div className="text-[11px] text-slate-400">
+              Selecciona el perfil a evaluar o pulsa &quot;Comparar los 3 Perfiles&quot; para ver cuál fue más rentable.
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5 p-1 bg-[#111827] rounded border border-slate-800 w-full sm:w-auto">
+            {RISK_PROFILE_OPTIONS.map((opt) => {
+              const isSelected = selectedRiskProfile === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setSelectedRiskProfile(opt.id)}
+                  className={`px-3 py-1.5 text-xs font-mono font-bold rounded border transition-colors whitespace-nowrap ${
+                    isSelected
+                      ? opt.activeClass
+                      : 'border-transparent text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {opt.buttonText}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -278,15 +402,107 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
         )}
       </div>
 
-      {/* Backtest Results Card */}
+      {/* Risk Profile Historical Comparison Table */}
+      {profileComparison && (
+        <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 space-y-4 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                <Trophy className="h-4 w-4 text-amber-400" />
+                Comparativa Histórica de Perfiles ({profileComparison.instId} · {profileComparison.timeframe} · {profileComparison.candlesCount} velas)
+              </h3>
+              <p className="text-xs text-slate-400">
+                Compara el rendimiento histórico de los 3 perfiles antes de activarlos en vivo.
+              </p>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto w-full">
+            <table className="w-full min-w-[640px] text-left border-collapse text-xs font-mono tabular-nums">
+              <thead>
+                <tr className="border-b border-slate-800 text-slate-400 font-sans">
+                  <th className="py-2.5 pr-3">Perfil de Riesgo</th>
+                  <th className="py-2.5 px-3">Parámetros (Riesgo / Pos / SL / TP)</th>
+                  <th className="py-2.5 px-3 text-right">Profit Factor</th>
+                  <th className="py-2.5 px-3 text-right">Winrate</th>
+                  <th className="py-2.5 px-3 text-right">Max Drawdown</th>
+                  <th className="py-2.5 px-3 text-right">Retorno Neto</th>
+                  <th className="py-2.5 pl-3 text-right">Acción en Vivo</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {profileComparison.comparisons.map((item) => {
+                  const isBest = item.profile === profileComparison.bestProfile;
+                  const isCurrentlyLive = resolveActiveRiskProfile(config) === item.profile;
+                  return (
+                    <tr
+                      key={item.profile}
+                      className={isBest ? 'bg-emerald-950/20' : 'hover:bg-slate-800/30'}
+                    >
+                      <td className="py-3 pr-3 font-semibold text-slate-100 whitespace-nowrap">
+                        <span>{item.label}</span>
+                        {isBest && (
+                          <span className="ml-2 px-2 py-0.5 text-[10px] font-bold bg-emerald-600 text-white rounded">
+                            MÁS RENTABLE
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-slate-300 whitespace-nowrap">
+                        {item.params.riskPercent}% · Max {item.params.maxTotalOpenPositions} · SL{' '}
+                        {item.params.stopLossPercent}% · TP {item.params.takeProfitPercent}%
+                      </td>
+                      <td className="py-3 px-3 text-right font-semibold text-slate-100">
+                        {item.metrics.profitFactor.toFixed(2)}
+                      </td>
+                      <td className="py-3 px-3 text-right text-slate-200">
+                        {item.metrics.winratePercent.toFixed(1)}% ({item.metrics.totalTrades}t)
+                      </td>
+                      <td className="py-3 px-3 text-right text-rose-400">
+                        -{item.metrics.maxDrawdownPercent.toFixed(2)}%
+                      </td>
+                      <td
+                        className={`py-3 px-3 text-right font-bold ${
+                          item.metrics.netPnlPercent >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        {item.metrics.netPnlPercent >= 0 ? '+' : ''}
+                        {item.metrics.netPnlPercent.toFixed(2)}% ({item.metrics.netPnlUsdt >= 0 ? '+' : ''}
+                        {item.metrics.netPnlUsdt.toFixed(2)} USDT)
+                      </td>
+                      <td className="py-3 pl-3 text-right whitespace-nowrap">
+                        {isCurrentlyLive ? (
+                          <span className="text-emerald-400 font-sans font-semibold">
+                            Activo en Vivo
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleApplyProfileLive(item.profile)}
+                            className="px-2.5 py-1 text-xs font-sans font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded transition-colors"
+                          >
+                            Aplicar en Vivo
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Single Backtest Results Card */}
       {btResult && (
-        <div className="rounded-lg border border-slate-800 bg-[#111827] p-5 space-y-4">
+        <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
             <h3 className="text-sm font-semibold text-slate-100">
-              Resultado del Backtest ({btResult.instId} · {btResult.timeframe})
+              Resultado del Backtest ({btResult.instId} · {btResult.timeframe} · Perfil:{' '}
+              {(btResult.riskProfile || selectedRiskProfile).toUpperCase()})
             </h3>
             <span className="text-xs font-mono text-slate-400">
-              Fuente de datos: {btResult.storageSource} · Régimen: {btResult.metrics.regimeDetected}
+              Fuente: {btResult.storageSource} · Régimen: {btResult.metrics.regimeDetected}
             </span>
           </div>
 
@@ -338,7 +554,7 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
 
       {/* Walk-Forward Validation Card */}
       {wfReport && (
-        <div className="rounded-lg border border-slate-800 bg-[#111827] p-5 space-y-4">
+        <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 space-y-4">
           <div className="flex items-center justify-between border-b border-slate-800 pb-3">
             <h3 className="text-sm font-semibold text-slate-100">
               Validación Walk-Forward (In-Sample vs Out-Of-Sample)
@@ -432,7 +648,7 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
         </div>
       )}
 
-      {/* Persistent Parameter & Strategy Proposals Table (Upstash propuestas:<userId>) */}
+      {/* Persistent Parameter & Strategy Proposals Table */}
       <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 min-w-0">
         <div className="pb-3 border-b border-slate-800">
           <h3 className="text-sm font-semibold text-slate-100">

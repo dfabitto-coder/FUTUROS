@@ -372,6 +372,9 @@ export async function runBacktestSimulation(params: RunBacktestParams): Promise<
     equityCurve,
     trades,
     paramsUsed: {
+      riskProfile: config.riskProfile || 'normal',
+      riskPercent: config.riskPercent,
+      maxTotalOpenPositions: config.maxTotalOpenPositions,
       emaFast: config.emaFast,
       emaSlow: config.emaSlow,
       rsiPeriod: config.rsiPeriod,

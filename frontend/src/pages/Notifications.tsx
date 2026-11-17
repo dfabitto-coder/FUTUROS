@@ -118,10 +118,10 @@ export const NotificationsPage: React.FC = () => {
   ];
 
   return (
-    <div className="max-w-4xl space-y-6">
+    <div className="w-full min-w-0 space-y-6">
       <form
         onSubmit={handleSave}
-        className="rounded-lg border border-slate-800 bg-[#111827] p-6 space-y-6"
+        className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 space-y-5"
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-4">
           <div>

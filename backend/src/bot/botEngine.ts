@@ -8,6 +8,7 @@ import {
   LogEntry,
   OrderRecord,
   Position,
+  RiskProfile,
   StrategyConfig,
   TradingMode,
 } from '../types/index.ts';
@@ -15,6 +16,7 @@ import {
   DEFAULT_STRATEGY_CONFIG,
   DEFAULT_WATCHLIST,
   getSectorForInstrument,
+  RISK_PROFILES,
 } from '../config/strategy.config.ts';
 import { upstash } from '../services/upstashClient.ts';
 import { okxRest } from '../services/okxRest.ts';
@@ -907,6 +909,47 @@ export class BotEngine {
       ok: true,
       config: this.config,
       message: 'Configuración de estrategia y riesgo actualizada en Upstash Redis.',
+    };
+  }
+
+  /**
+   * Applies one of the 3 predefined Risk Profiles (Conservador, Normal, Arriesgado),
+   * updates strategy.config parameters in Upstash, logs the event, and notifies Telegram:
+   * "⚙️ Perfil de riesgo cambiado a [Perfil]"
+   */
+  public async applyRiskProfile(
+    userId: string,
+    userEmail: string,
+    profile: RiskProfile
+  ): Promise<{ ok: boolean; profile: RiskProfile; config: StrategyConfig; message: string }> {
+    const profileDef = RISK_PROFILES[profile];
+    if (!profileDef) {
+      return {
+        ok: false,
+        profile: this.config.riskProfile || 'normal',
+        config: this.config,
+        message: 'Perfil de riesgo no válido.',
+      };
+    }
+
+    this.config = await upstash.updateUserStrategyConfig(userId, profileDef.config);
+    const msg = `⚙️ Perfil de riesgo cambiado a ${profileDef.label}`;
+
+    await this.recordAudit(
+      userId,
+      userEmail,
+      'RISK_PROFILE_CHANGE',
+      `${msg} (Riesgo: ${profileDef.config.riskPercent}%, Max Posiciones: ${profileDef.config.maxTotalOpenPositions}, SL: ${profileDef.config.stopLossPercent}%, TP: ${profileDef.config.takeProfitPercent}%)`
+    );
+    await this.log('INFO', 'RiskProfile', msg);
+    await telegramNotifier.notifyRiskProfileChange(userId, profileDef.label);
+    this.broadcastSnapshot();
+
+    return {
+      ok: true,
+      profile,
+      config: this.config,
+      message: msg,
     };
   }
 

@@ -84,6 +84,24 @@ export class TelegramNotifierService {
     );
   }
 
+  /**
+   * Mandatory Notification: Risk Profile Change
+   * Exact required text: "⚙️ Perfil de riesgo cambiado a [Perfil]"
+   */
+  public async notifyRiskProfileChange(
+    userId: string,
+    profileLabel: string
+  ): Promise<{ sent: boolean; reason?: string }> {
+    const message = `⚙️ Perfil de riesgo cambiado a ${profileLabel}`;
+    return this.notify(
+      userId,
+      'lifecycle',
+      'Cambio de Perfil de Riesgo',
+      message,
+      message
+    );
+  }
+
   public async sendTestMessage(userId: string): Promise<{ ok: boolean; message: string }> {
     const config = await upstash.getDecryptedTelegramConfig(userId);
     if (!config.botToken || !config.chatId) {

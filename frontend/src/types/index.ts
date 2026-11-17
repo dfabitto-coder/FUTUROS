@@ -1,19 +1,19 @@
 export type BotState = 'STOPPED' | 'RUNNING' | 'PAUSED' | 'KILLED';
 export type TradingMode = 'demo' | 'live';
+export type RiskProfile = 'conservador' | 'normal' | 'arriesgado';
 export type MarketRegime = 'TRENDING_UP' | 'TRENDING_DOWN' | 'RANGING' | 'HIGH_VOLATILITY';
 export type Sector = 'L1' | 'DeFi' | 'Memes' | 'Infra' | 'L2';
 
 export type ActiveTab =
   | 'dashboard'
-  | 'strategy'
-  | 'lab'
-  | 'logs'
-  | 'orders'
-  | 'notifications'
+  | 'history'
   | 'settings'
+  | 'lab'
+  | 'strategy'
   | 'audit';
 
 export interface StrategyConfig {
+  riskProfile?: RiskProfile;
   activeStrategyId: 'ema_rsi' | 'bollinger_trend' | 'mean_reversion';
   emaFast: number;
   emaSlow: number;

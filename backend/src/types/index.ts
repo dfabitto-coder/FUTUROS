@@ -2,6 +2,8 @@ export type BotState = 'STOPPED' | 'RUNNING' | 'PAUSED' | 'KILLED';
 
 export type TradingMode = 'demo' | 'live';
 
+export type RiskProfile = 'conservador' | 'normal' | 'arriesgado';
+
 export type MarketRegime = 'TRENDING_UP' | 'TRENDING_DOWN' | 'RANGING' | 'HIGH_VOLATILITY';
 
 export type Sector = 'L1' | 'DeFi' | 'Memes' | 'Infra' | 'L2';
@@ -27,6 +29,7 @@ export interface InstrumentInfo {
 }
 
 export interface StrategyConfig {
+  riskProfile?: RiskProfile;
   activeStrategyId: 'ema_rsi' | 'bollinger_trend' | 'mean_reversion';
   emaFast: number;
   emaSlow: number;
@@ -45,8 +48,8 @@ export interface StrategyConfig {
   atrMaxPercentile: number;
   inverseAtrSizing: boolean;
   riskPercent: number;           // e.g. 1.0% of balance per trade
-  stopLossPercent: number;       // e.g. 1.5%
-  takeProfitPercent: number;     // e.g. 3.0%
+  stopLossPercent: number;       // e.g. 2.0%
+  takeProfitPercent: number;     // e.g. 4.0%
   trailingStopEnabled: boolean;
   trailingStopPercent: number;   // e.g. 0.8%
   breakEvenEnabled: boolean;
@@ -138,6 +141,7 @@ export interface AuditEntry {
     | 'PROPOSAL_REJECT'
     | 'WATCHLIST_UPDATE'
     | 'STRATEGY_CONFIG_UPDATE'
+    | 'RISK_PROFILE_CHANGE'
     | 'TELEGRAM_CONFIG_UPDATE'
     | 'MANUAL_POSITION_CLOSE'
     | 'AUTONOMOUS_STRATEGY_SWITCH'
