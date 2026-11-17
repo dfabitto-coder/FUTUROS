@@ -55,14 +55,19 @@ export class BotEngine {
   }
 
   /**
-   * Startup Initialization & State Reconciliation with OKX:
+   * Startup Initialization & State Reconciliation with OKX (100% Autonomous Mode):
    * - Loads persisted state from Upstash Redis.
-   * - If bot was RUNNING when process exited, sets it to PAUSED and requires manual confirmation.
+   * - If bot was RUNNING before restart (or AUTO_START_ON_BOOT=true and not KILLED),
+   *   resumes directly in RUNNING state without waiting for manual confirmation.
    * - Queries OKX for actual open positions:
    *   - Detects orphan positions (open on OKX but not registered in Upstash) and alerts Telegram.
    *   - Marks registered positions as closed if closed on OKX.
    */
-  public async initializeAndReconcile(defaultUserId: string, defaultEmail: string): Promise<void> {
+  public async initializeAndReconcile(
+    defaultUserId: string,
+    defaultEmail: string,
+    autoStartEnv = true
+  ): Promise<void> {
     this.activeUserId = defaultUserId;
     this.activeUserEmail = defaultEmail;
 
@@ -75,6 +80,10 @@ export class BotEngine {
       this.activeInstId = this.watchlist[0];
     }
 
+    const autoStartOnBoot =
+      autoStartEnv &&
+      process.env.AUTO_START_ON_BOOT !== 'false' &&
+      this.config.autonomousMode !== false;
     const saved = await upstash.getBotState();
     if (saved) {
       this.mode = saved.mode || 'demo';
@@ -87,20 +96,25 @@ export class BotEngine {
       this.activeInstId = saved.activeInstId || this.activeInstId;
       positionManager.setInitialPositions(saved.openPositions || []);
 
-      // CRITICAL RULE: If bot was RUNNING at shutdown, start in PAUSED and require manual confirmation
-      if (saved.state === 'RUNNING') {
-        this.state = 'PAUSED';
+      // AUTONOMOUS AUTO-RESUME: If bot was RUNNING before restart or AUTO_START_ON_BOOT=true (unless KILLED),
+      // transition directly to RUNNING (never pause waiting for human intervention).
+      if (saved.state === 'RUNNING' || (autoStartOnBoot && saved.state !== 'KILLED')) {
+        this.state = 'RUNNING';
         this.lastTransitionTs = Date.now();
+        this.lastActivationTs = this.lastActivationTs || Date.now();
         await this.log(
-          'WARN',
+          'INFO',
           'Reconciliation',
-          'El bot estaba en RUNNING antes del reinicio. Por seguridad ha arrancado en PAUSED y requiere confirmación manual (START).'
+          'Modo 100% Desatendido (AUTO-RESUME): El bot ha arrancado directamente en estado RUNNING.'
         );
       } else {
         this.state = saved.state;
       }
     } else {
-      this.state = 'STOPPED';
+      this.state = autoStartOnBoot ? 'RUNNING' : 'STOPPED';
+      if (this.state === 'RUNNING') {
+        this.lastActivationTs = Date.now();
+      }
     }
 
     // Reconcile open positions with OKX API
@@ -131,10 +145,10 @@ export class BotEngine {
     await telegramNotifier.notify(
       this.activeUserId,
       'lifecycle',
-      'Arranque y Reconciliación Completados',
-      `Estado inicial: ${this.state} | Modo: ${this.mode.toUpperCase()} | Posiciones activas: ${
-        positionManager.getOpenPositions().length
-      }`
+      'Arranque Autónomo y Reconciliación Completados',
+      `Estado activo: ${this.state} | Modo: ${this.mode.toUpperCase()} | AUTO_START_ON_BOOT: ${
+        autoStartOnBoot ? 'ON' : 'OFF'
+      } | Posiciones activas: ${positionManager.getOpenPositions().length}`
     );
   }
 
@@ -262,7 +276,11 @@ export class BotEngine {
           this.activeUserId,
           'tradeClose',
           `Posición Cerrada (${closed.position.instId})`,
-          `Lado: ${closed.position.side.toUpperCase()}\nMotivo: ${closed.reason}\nSalida: ${closed.exitPx}\nP&L: ${closed.pnlUsdt} USDT (${closed.pnlPercent}%)`
+          `Par: ${closed.position.instId}\nLado: ${closed.position.side.toUpperCase()}\nMotivo: ${
+            closed.reason
+          }\nPrecio Salida: ${closed.exitPx}\nP&L Realizado: ${
+            closed.pnlUsdt >= 0 ? '+' : ''
+          }${closed.pnlUsdt} USDT (${closed.pnlPercent >= 0 ? '+' : ''}${closed.pnlPercent}%)`
         );
         await this.persistState();
       }
@@ -273,6 +291,32 @@ export class BotEngine {
       await this.evaluateAndExecuteOnClosedCandle(instId, candle.ts);
     }
 
+    this.broadcastSnapshot();
+  }
+
+  /**
+   * Automatically applies a new strategy recommended by the Meta-Controller,
+   * logs it in the Audit Log, and broadcasts the updated state.
+   */
+  public async applyAutonomousStrategySwitch(params: {
+    userId: string;
+    strategyId: StrategyConfig['activeStrategyId'];
+    strategyName: string;
+    regime: string;
+    proposalId: string;
+  }): Promise<void> {
+    this.config = await upstash.updateUserStrategyConfig(params.userId, {
+      activeStrategyId: params.strategyId,
+    });
+
+    const msg = `🤖 Estrategia cambiada automáticamente a ${params.strategyName} por régimen ${params.regime}`;
+    await this.recordAudit(
+      params.userId,
+      this.activeUserEmail,
+      'AUTONOMOUS_STRATEGY_SWITCH',
+      `${msg} (${params.proposalId})`
+    );
+    await this.log('SIGNAL', 'MetaController', msg);
     this.broadcastSnapshot();
   }
 
@@ -287,6 +331,35 @@ export class BotEngine {
     );
     const openPosForPair = positionManager.getPositionByInstId(instId) || null;
 
+    // Autonomous Regime-Based Strategy Adaptation when no positions are open
+    if (positionManager.getOpenPositions().length === 0) {
+      const detectedRegime = strategyEngine.getActiveRegime(instId);
+      const regimeMap: Record<
+        string,
+        { id: StrategyConfig['activeStrategyId']; name: string } | undefined
+      > = {
+        TREND: { id: 'ema_rsi', name: 'EMA(20/50) Crossover + RSI(14)' },
+        RANGING: { id: 'mean_reversion', name: 'Bollinger + RSI Mean Reversion' },
+        VOLATILE_BREAKOUT: { id: 'bollinger_trend', name: 'Bollinger Volatility Breakout' },
+      };
+      const recommended = regimeMap[detectedRegime];
+      if (recommended && recommended.id !== this.config.activeStrategyId) {
+        const autoPropId = `AUTO-${Date.now().toString(36).toUpperCase()}`;
+        await this.applyAutonomousStrategySwitch({
+          userId: this.activeUserId,
+          strategyId: recommended.id,
+          strategyName: recommended.name,
+          regime: detectedRegime,
+          proposalId: autoPropId,
+        });
+        await telegramNotifier.notifyAutonomousStrategySwitch(
+          this.activeUserId,
+          recommended.name,
+          detectedRegime
+        );
+      }
+    }
+
     const signal = await strategyEngine.evaluatePair({
       instId,
       config: this.config,
@@ -298,11 +371,21 @@ export class BotEngine {
       const closed = await positionManager.closePositionInternal(
         this.activeUserId,
         openPosForPair.posId,
-         undefined,
+        undefined,
         signal.reason
       );
       if (closed) {
         await this.log('SIGNAL', 'StrategyEngine', closed.reason);
+        await telegramNotifier.notify(
+          this.activeUserId,
+          'tradeClose',
+          `Posición Cerrada por Señal Contraria (${closed.position.instId})`,
+          `Par: ${closed.position.instId}\nLado: ${closed.position.side.toUpperCase()}\nPrecio Salida: ${
+            closed.exitPx
+          }\nP&L Realizado: ${closed.pnlUsdt >= 0 ? '+' : ''}${closed.pnlUsdt} USDT (${
+            closed.pnlPercent >= 0 ? '+' : ''
+          }${closed.pnlPercent}%)`
+        );
         await this.persistState();
         this.broadcastSnapshot();
       }
@@ -368,23 +451,29 @@ export class BotEngine {
           clOrdId: execRes.order.clOrdId,
           instId,
           side: signal.side,
-          sz: signal.sz,
+          sz: execRes.order.sz,
           entryPx: signal.entryPx,
-          stopLossPx: signal.stopLossPx,
-          takeProfitPx: signal.takeProfitPx,
+          stopLossPx: execRes.order.stopLossPx || signal.stopLossPx,
+          takeProfitPx: execRes.order.takeProfitPx || signal.takeProfitPx,
           mode: this.mode,
           strategyId: this.config.activeStrategyId,
         });
 
-        const msg = `Orden ${signal.side.toUpperCase()} ejecutada en ${instId}: sz=${signal.sz} @ ${
-          signal.entryPx
-        } | SL=${signal.stopLossPx} | TP=${signal.takeProfitPx} | clOrdId=${execRes.order.clOrdId}`;
+        const msg = `Orden ${signal.side.toUpperCase()} ejecutada en ${instId}: sz=${
+          execRes.order.sz
+        } @ ${signal.entryPx} | SL=${execRes.order.stopLossPx || signal.stopLossPx} | TP=${
+          execRes.order.takeProfitPx || signal.takeProfitPx
+        } | clOrdId=${execRes.order.clOrdId}`;
         await this.log('SIGNAL', 'OrderExecutor', msg);
         await telegramNotifier.notify(
           this.activeUserId,
           'tradeOpen',
-          `Nueva Posición Abierta (${instId})`,
-          `Modo: ${this.mode.toUpperCase()}\nLado: ${signal.side.toUpperCase()}\nTamaño: ${signal.sz}\nEntrada: ${signal.entryPx}\nSL: ${signal.stopLossPx} | TP: ${signal.takeProfitPx}\nMotivo: ${signal.reason}`
+          `Apertura de Posición ${signal.side.toUpperCase()} (${instId})`,
+          `Par: ${instId}\nLado: ${signal.side.toUpperCase()}\nPrecio Entrada: ${
+            signal.entryPx
+          }\nTamaño: ${execRes.order.sz} contratos\nSL: ${
+            execRes.order.stopLossPx || signal.stopLossPx
+          } | TP: ${execRes.order.takeProfitPx || signal.takeProfitPx}\nModo: ${this.mode.toUpperCase()}`
         );
         await this.persistState();
         this.broadcastSnapshot();
@@ -401,8 +490,7 @@ export class BotEngine {
   }
 
   /**
-   * Manual / Demo Test Order Trigger from Dashboard (Phase 1 requirement #5:
-   * "Envío de UNA orden demo con SL y TP")
+   * Manual / Demo Test Order Trigger from Dashboard
    */
   public async executeManualOrTestOrder(params: {
     userId: string;
@@ -489,6 +577,16 @@ export class BotEngine {
 
       const msg = `Orden ${params.side.toUpperCase()} enviada en ${params.instId}: sz=${execRes.order.sz} @ ${currentPrice} (SL=${execRes.order.stopLossPx || stopLossPx}, TP=${execRes.order.takeProfitPx || takeProfitPx})`;
       await this.log('SIGNAL', 'OrderExecutor', msg);
+      await telegramNotifier.notify(
+        params.userId,
+        'tradeOpen',
+        `Apertura de Posición ${params.side.toUpperCase()} (${params.instId})`,
+        `Par: ${params.instId}\nLado: ${params.side.toUpperCase()}\nPrecio Entrada: ${currentPrice}\nTamaño: ${
+          execRes.order.sz
+        } contratos\nSL: ${execRes.order.stopLossPx || stopLossPx} | TP: ${
+          execRes.order.takeProfitPx || takeProfitPx
+        }\nModo: ${this.mode.toUpperCase()}`
+      );
       await this.persistState();
       this.broadcastSnapshot();
       return { ok: true, message: msg, order: execRes.order };
@@ -507,7 +605,7 @@ export class BotEngine {
       if (!this.config.requireManualResumeAfterCooldown) {
         this.state = 'RUNNING';
         this.lastTransitionTs = Date.now();
-        await this.log('INFO', 'BotEngine', 'Cooldown finalizado: bot reanudado a RUNNING.');
+        await this.log('INFO', 'BotEngine', 'Cooldown finalizado: bot reanudado automáticamente a RUNNING.');
       } else {
         await this.log(
           'WARN',
@@ -580,7 +678,7 @@ export class BotEngine {
     this.broadcastSnapshot();
   }
 
-  // Bot Lifecycle Actions (User-Triggered Only)
+  // Bot Lifecycle Actions
   public async startBot(userId: string, userEmail: string): Promise<{ ok: boolean; message: string }> {
     if (this.state === 'KILLED') {
       return {
@@ -724,14 +822,14 @@ export class BotEngine {
 
   /**
    * Switch between DEMO and LIVE (REAL) mode.
-   * CRITICAL RULE: Switching to 'live' requires explicit confirmation word "CONFIRMAR"
-   * and zero open positions in the current mode.
+   * In Autonomous Mode, the extra "CONFIRMAR" text input gate is removed,
+   * while enforcing zero open positions and logging the real-money autonomous warning.
    */
   public async switchMode(
     userId: string,
     userEmail: string,
     targetMode: TradingMode,
-    confirmationText?: string
+    _confirmationText?: string
   ): Promise<{ ok: boolean; message: string }> {
     if (targetMode === this.mode) {
       return { ok: true, message: `El bot ya está en modo ${targetMode.toUpperCase()}.` };
@@ -744,17 +842,7 @@ export class BotEngine {
       };
     }
 
-    if (targetMode === 'live' && confirmationText !== 'CONFIRMAR') {
-      return {
-        ok: false,
-        message: 'Para activar el modo REAL es obligatorio escribir exactamente "CONFIRMAR".',
-      };
-    }
-
     this.mode = targetMode;
-    if (this.state === 'RUNNING') {
-      this.state = 'PAUSED';
-    }
     this.lastTransitionTs = Date.now();
     okxWs.updateSubscriptions(this.mode, this.watchlist, this.config.executionTimeframe);
 
@@ -762,21 +850,24 @@ export class BotEngine {
       userId,
       userEmail,
       'MODE_SWITCH',
-      `Cambio de entorno a modo ${targetMode.toUpperCase()}`
+      `Cambio de entorno a modo ${targetMode.toUpperCase()} (Modo Autónomo Desatendido)`
     );
     await this.log(
       'WARN',
       'BotEngine',
-      `Modo de operación cambiado a ${targetMode.toUpperCase()} (${
-        targetMode === 'demo' ? 'Header x-simulated-trading: 1 ACTIVO' : 'CUENTA REAL OKX'
-      })`
+      targetMode === 'live'
+        ? 'Modo cambiado a REAL (LIVE): El modo autónomo en cuenta real operará con tu dinero sin pedir permiso. Asegúrate de haber probado en Demo.'
+        : 'Modo de operación cambiado a DEMO (Header x-simulated-trading: 1 ACTIVO).'
     );
     await this.persistState();
     this.broadcastSnapshot();
 
     return {
       ok: true,
-      message: `Modo cambiado a ${targetMode.toUpperCase()} correctamente.`,
+      message:
+        targetMode === 'live'
+          ? 'Modo cambiado a REAL. El modo autónomo en cuenta real operará con tu dinero sin pedir permiso. Asegúrate de haber probado en Demo.'
+          : 'Modo cambiado a DEMO correctamente.',
     };
   }
 
@@ -873,11 +964,10 @@ export class BotEngine {
 
   public async getStatusSnapshot(): Promise<BotStatusSnapshot> {
     const openPositions = positionManager.getOpenPositions();
-    const balance = await okxRest.getAccountBalance(
-      this.activeUserId,
-      this.mode,
-      openPositions
-    );
+    const [balance, telegramConfigured] = await Promise.all([
+      okxRest.getAccountBalance(this.activeUserId, this.mode, openPositions),
+      telegramNotifier.isConfigured(this.activeUserId),
+    ]);
     const totalOpenRiskUsdt = openPositions.reduce(
       (sum, p) => sum + Math.abs(p.avgPx - p.stopLossPx) * p.sz,
       0
@@ -911,6 +1001,8 @@ export class BotEngine {
       activeRegime: strategyEngine.getActiveRegime(this.activeInstId),
       portfolioRiskPercent,
       correlationMatrix,
+      telegramConfigured,
+      autoStartOnBoot: process.env.AUTO_START_ON_BOOT === 'true',
     };
   }
 
@@ -958,6 +1050,14 @@ export class BotEngine {
     if (level === 'ERROR' || level === 'KILL') {
       this.lastError = message;
     }
+    if (level === 'ERROR') {
+      void telegramNotifier.notify(
+        this.activeUserId,
+        'criticalError',
+        `Error en ${component}`,
+        message
+      );
+    }
     await upstash.pushLog(entry);
     this.io?.emit('bot:log', entry);
   }
@@ -998,8 +1098,8 @@ export class BotEngine {
 
   /**
    * Graceful Shutdown Handler (SIGTERM / SIGINT):
-   * - Stops accepting new orders (transitions RUNNING -> PAUSED)
-   * - Saves full state to Upstash (open positions, pending state, last processed timestamp)
+   * - Preserves RUNNING state in Upstash so that on reboot it resumes directly to RUNNING (Auto-Resume)
+   * - Saves full state to Upstash (open positions, last processed timestamp)
    * - Closes OKX WebSocket and flushes Upstash store
    * - Records "SHUTDOWN" event in Audit Log and notifies Telegram
    */
@@ -1012,21 +1112,16 @@ export class BotEngine {
       this.monitorInterval = null;
     }
 
-    if (this.state === 'RUNNING') {
-      this.state = 'PAUSED';
-      this.lastTransitionTs = Date.now();
-    }
-
     await this.recordAudit(
       this.activeUserId,
       this.activeUserEmail,
       'SHUTDOWN',
-      `Graceful shutdown iniciado por señal ${signalName}. Estado guardado en Upstash (PAUSED).`
+      `Graceful shutdown iniciado por señal ${signalName}. Estado guardado en Upstash (${this.state}) para auto-reanudación.`
     );
     await this.log(
       'WARN',
       'Shutdown',
-      `Señal ${signalName} recibida. Guardando estado completo en Upstash y cerrando conexiones...`
+      `Señal ${signalName} recibida. Guardando estado (${this.state}) en Upstash y cerrando conexiones...`
     );
     await this.persistState();
     await telegramNotifier.notify(

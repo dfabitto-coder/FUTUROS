@@ -2,8 +2,8 @@ import { StrategyConfig, StrategyProposal } from '../types/index.ts';
 import { runBacktestSimulation } from '../backtest/backtester.ts';
 import { detectMarketRegime } from './regimeDetector.ts';
 import { okxRest } from '../services/okxRest.ts';
-import { upstash } from '../services/upstashClient.ts';
 import { telegramNotifier } from '../services/telegramNotifier.ts';
+import { botEngine } from '../bot/botEngine.ts';
 
 const STRATEGY_POOL: Array<{
   id: 'ema_rsi' | 'bollinger_trend' | 'mean_reversion';
@@ -16,12 +16,13 @@ const STRATEGY_POOL: Array<{
 
 export class StrategyMetaController {
   /**
-   * Evaluates all strategies in the pool on historical candles of the active pair,
-   * computes Profit Factor, Max Drawdown, Sharpe Ratio, and Winrate,
-   * detects the current Market Regime with ADX & Bollinger Bandwidth,
-   * selects the strategy with the best Profit Factor in that regime,
-   * and saves a pending "Strategy Recommendation" in Upstash Redis.
-   * NEVER switches strategies automatically.
+   * 100% Autonomous Meta-Controller (Modo Desatendido):
+   * - Evaluates all strategies in the pool on historical candles of the active pair.
+   * - Detects the current Market Regime with ADX & Bollinger Bandwidth.
+   * - Selects the strategy with the best Profit Factor in that regime.
+   * - Does NOT create PENDING proposals. Instead, applies the winning strategy
+   *   automatically in the active configuration, logs to Audit Log, and sends to Telegram:
+   *   "🤖 Estrategia cambiada automáticamente a [Nombre] por régimen [Régimen]"
    */
   public async evaluateAndGenerateRecommendation(
     userId: string,
@@ -59,7 +60,6 @@ export class StrategyMetaController {
       const testConfig: StrategyConfig = {
         ...baseConfig,
         activeStrategyId: strat.id,
-        // Ensure enough trades in evaluation window
         enableMultiTimeframeFilter: false,
         enableAtrFilter: false,
         minTimeBetweenTradesMs: 60_000,
@@ -87,11 +87,30 @@ export class StrategyMetaController {
     rankings.sort((a, b) => b.profitFactor - a.profitFactor);
     const winner = rankings[0];
 
-    const proposal: StrategyProposal = {
-      id: `META-${Date.now().toString(36).toUpperCase()}`,
+    const switchId = `AUTO-${Date.now().toString(36).toUpperCase()}`;
+
+    // Automatically apply the strategy parameters and record in Audit Log (no PENDING proposal created)
+    await botEngine.applyAutonomousStrategySwitch({
+      userId,
+      strategyId: winner.strategyId,
+      strategyName: winner.name,
+      regime: regimeAnalysis.regime,
+      proposalId: switchId,
+    });
+
+    // Send mandatory Telegram message:
+    // "🤖 Estrategia cambiada automáticamente a [Nombre] por régimen [Régimen]"
+    await telegramNotifier.notifyAutonomousStrategySwitch(
+      userId,
+      winner.name,
+      regimeAnalysis.regime
+    );
+
+    const appliedRecord: StrategyProposal = {
+      id: switchId,
       type: 'strategy_switch',
       createdAt: Date.now(),
-      status: 'pending',
+      status: 'approved',
       instId,
       timeframe: baseConfig.executionTimeframe,
       regime: regimeAnalysis.regime,
@@ -107,23 +126,13 @@ export class StrategyMetaController {
         totalTrades: winner.totalTrades,
         netPnlPercent: winner.netPnlPercent,
       },
-      reason: `${regimeAnalysis.description}. La estrategia "${winner.name}" obtuvo el mayor Profit Factor (${winner.profitFactor.toFixed(
-        2
-      )}) con Sharpe ${winner.sharpeRatio.toFixed(2)} y Winrate ${winner.winratePercent.toFixed(1)}%.`,
+      reason: `🤖 Estrategia cambiada automáticamente a ${winner.name} por régimen ${regimeAnalysis.regime}`,
     };
-
-    await upstash.addProposal(userId, proposal);
-    await telegramNotifier.notify(
-      userId,
-      'strategyRecommendation',
-      'Nueva Recomendación del Meta-Controlador',
-      `Par: ${instId}\nRégimen: ${regimeAnalysis.regime}\nEstrategia sugerida: ${winner.name}\nProfit Factor: ${winner.profitFactor.toFixed(2)} | Winrate: ${winner.winratePercent.toFixed(1)}%\nRequiere aprobación manual en el panel.`
-    );
 
     return {
       regime: regimeAnalysis.regime,
       rankings,
-      proposal,
+      proposal: appliedRecord,
     };
   }
 }

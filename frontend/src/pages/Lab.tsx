@@ -378,12 +378,12 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
 
       {/* Grid Search Top Candidates Table */}
       {optReport && optReport.topCandidates.length > 0 && (
-        <div className="rounded-lg border border-slate-800 bg-[#111827] p-5">
+        <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 min-w-0">
           <h3 className="text-sm font-semibold text-slate-100 pb-3 border-b border-slate-800">
             Top Combinaciones del Grid Search ({optReport.totalCombinationsTested} probadas)
           </h3>
-          <div className="mt-3 overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs font-mono tabular-nums">
+          <div className="mt-3 overflow-x-auto w-full">
+            <table className="w-full min-w-[600px] text-left border-collapse text-xs font-mono tabular-nums">
               <thead>
                 <tr className="border-b border-slate-800 text-slate-400 font-sans">
                   <th className="py-2 pr-3">EMA Rápida / Lenta</th>
@@ -433,23 +433,23 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
       )}
 
       {/* Persistent Parameter & Strategy Proposals Table (Upstash propuestas:<userId>) */}
-      <div className="rounded-lg border border-slate-800 bg-[#111827] p-5">
+      <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 min-w-0">
         <div className="pb-3 border-b border-slate-800">
           <h3 className="text-sm font-semibold text-slate-100">
-            Tabla de Propuestas Guardadas en Upstash Redis (propuestas:&lt;userId&gt;)
+            Tabla de Propuestas del Laboratorio (Upstash propuestas:&lt;userId&gt;)
           </h3>
           <p className="text-xs text-slate-400">
-            Requieren aprobación manual explícita. Nunca se aplican automáticamente.
+            Registro de experimentos de Grid Search y Walk-Forward
           </p>
         </div>
 
         {proposals.length === 0 ? (
           <div className="py-8 text-center text-xs text-slate-400">
-            Aún no hay propuestas generadas. Ejecuta Grid Search, Walk-Forward o el Meta-Controlador para generar propuestas.
+            Aún no hay propuestas generadas. Ejecuta Grid Search o Walk-Forward para generar propuestas.
           </div>
         ) : (
-          <div className="mt-3 overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
+          <div className="mt-3 overflow-x-auto w-full">
+            <table className="w-full min-w-[640px] text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-slate-800 text-slate-400">
                   <th className="py-2.5 pr-3">ID / Fecha</th>

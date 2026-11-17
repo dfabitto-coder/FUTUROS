@@ -32,12 +32,12 @@ export const LoginPage: React.FC<Props> = ({ onLoginSuccess }) => {
   };
 
   return (
-    <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex flex-col justify-center items-center p-6">
-      <div className="w-full max-w-md border border-slate-800 bg-[#111827] rounded-lg p-8">
+    <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex flex-col justify-center items-center p-4 sm:p-6">
+      <div className="w-full max-w-md border border-slate-800 bg-[#111827] rounded-lg p-5 sm:p-8">
         <div className="flex items-center justify-between border-b border-slate-800 pb-5">
           <div>
             <h1 className="text-xl font-bold tracking-tight text-slate-100">
-              BOT — OKX Quant Terminal
+              BOT
             </h1>
             <p className="mt-1 text-xs text-slate-400">
               Ejecución determinista · Persistencia Upstash Redis · AES-256-GCM

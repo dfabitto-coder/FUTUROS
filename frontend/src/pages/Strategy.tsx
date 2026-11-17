@@ -1,11 +1,10 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { CheckCircle2, XCircle, RefreshCw, Sliders } from 'lucide-react';
+import { RefreshCw, Sliders } from 'lucide-react';
 import {
   ChartCandlePoint,
   FullBotSnapshot,
   MarketRegime,
   StrategyConfig,
-  StrategyProposal,
 } from '../types/index.ts';
 import { botApi } from '../api/client.ts';
 import { CandleEmaRsiChart } from '../components/CandleEmaRsiChart.tsx';
@@ -33,30 +32,29 @@ export const StrategyPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
       fundingRate: number;
     };
   } | null>(null);
-  const [proposals, setProposals] = useState<StrategyProposal[]>([]);
   const [formConfig, setFormConfig] = useState<StrategyConfig>(config);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [loadingChart, setLoadingChart] = useState(false);
 
-  const loadChartAndProposals = useCallback(async (pair: string) => {
+  const loadChart = useCallback(async (pair: string) => {
     setLoadingChart(true);
     try {
-      const [chartData, propData] = await Promise.all([
-        botApi.getChart(pair),
-        botApi.getProposals(),
-      ]);
+      const chartData = await botApi.getChart(pair);
       setCandles(chartData.candles);
       setRegime(chartData.regime);
       setLastSignal(chartData.lastSignal);
-      setProposals(propData.proposals);
     } finally {
       setLoadingChart(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadChartAndProposals(selectedPair);
-  }, [selectedPair, loadChartAndProposals]);
+    void loadChart(selectedPair);
+  }, [selectedPair, loadChart]);
+
+  useEffect(() => {
+    setFormConfig(config);
+  }, [config]);
 
   const handleSaveParams = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -65,7 +63,7 @@ export const StrategyPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
       const res = await botApi.updateConfig(formConfig);
       setFeedback(res.message);
       await onRefresh();
-      await loadChartAndProposals(selectedPair);
+      await loadChart(selectedPair);
     } catch (err) {
       setFeedback(`Error: ${(err as Error).message}`);
     }
@@ -77,28 +75,27 @@ export const StrategyPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
       const res = await botApi.evaluateNow(selectedPair);
       setFeedback(res.message);
       await onRefresh();
-      await loadChartAndProposals(selectedPair);
+      await loadChart(selectedPair);
     } catch (err) {
       setFeedback(`Error: ${(err as Error).message}`);
     }
   };
 
-  const handleProposalDecision = async (id: string, decision: 'approve' | 'reject') => {
+  const handleRunAutonomousMetaController = async () => {
     setFeedback(null);
     try {
-      const res =
-        decision === 'approve'
-          ? await botApi.approveProposal(id)
-          : await botApi.rejectProposal(id);
-      setFeedback(res.message);
+      const res = await botApi.runMetaController(selectedPair);
+      const winnerName =
+        res.report.rankings[0]?.name || res.report.proposal.recommendedStrategyId || 'Activa';
+      setFeedback(
+        `🤖 Estrategia cambiada automáticamente a ${winnerName} por régimen ${res.report.regime}`
+      );
       await onRefresh();
-      await loadChartAndProposals(selectedPair);
+      await loadChart(selectedPair);
     } catch (err) {
       setFeedback(`Error: ${(err as Error).message}`);
     }
   };
-
-  const pendingRecommendations = proposals.filter((p) => p.status === 'pending');
 
   return (
     <div className="space-y-6">
@@ -106,7 +103,7 @@ export const StrategyPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
       <div className="rounded-lg border border-slate-800 bg-[#111827] p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h2 className="text-base font-semibold text-slate-100">
-            Visualización de Estrategia Determinista (EMA + RSI + Filtros MTF/Funding/ATR)
+            Visualización de Estrategia Determinista (Modo 100% Desatendido)
           </h2>
           <p className="text-xs text-slate-400">
             Par activo: <span className="font-mono text-slate-200">{selectedPair}</span> · Timeframe
@@ -142,7 +139,15 @@ export const StrategyPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
 
           <button
             type="button"
-            onClick={() => loadChartAndProposals(selectedPair)}
+            onClick={handleRunAutonomousMetaController}
+            className="px-3.5 py-2 text-xs font-semibold text-slate-100 bg-slate-800 hover:bg-slate-700 rounded transition-colors whitespace-nowrap shrink-0"
+          >
+            Auto-Evaluar Régimen Ahora
+          </button>
+
+          <button
+            type="button"
+            onClick={() => loadChart(selectedPair)}
             className="px-3 py-2 text-xs font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 rounded transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loadingChart ? 'animate-spin' : ''}`} />
@@ -177,81 +182,6 @@ export const StrategyPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
               <span>Funding: {(lastSignal.indicators.fundingRate * 100).toFixed(4)}%</span>
               <span>ATR Percentil: {lastSignal.indicators.atrPercentile}%</span>
             </div>
-          </div>
-        )}
-      </div>
-
-      {/* Pending Strategy / Parameter Recommendations from MetaController */}
-      <div className="rounded-lg border border-slate-800 bg-[#111827] p-5">
-        <div className="flex items-center justify-between pb-4 border-b border-slate-800">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-100">
-              Recomendaciones Pendientes del Meta-Controlador y Optimizador
-            </h3>
-            <p className="text-xs text-slate-400">
-              Ningún cambio de estrategia o parámetros se aplica sin aprobación manual explícita ni con posiciones abiertas.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={async () => {
-              const res = await botApi.runMetaController(selectedPair);
-              setFeedback(
-                `Meta-Controlador ejecutado en régimen ${res.report.regime}. Propuesta ${res.report.proposal.id} creada.`
-              );
-              await loadChartAndProposals(selectedPair);
-            }}
-            className="px-3.5 py-2 text-xs font-semibold text-slate-100 bg-slate-800 hover:bg-slate-700 rounded transition-colors whitespace-nowrap shrink-0"
-          >
-            Ejecutar Meta-Controlador Ahora
-          </button>
-        </div>
-
-        {pendingRecommendations.length === 0 ? (
-          <p className="py-6 text-xs text-slate-400 text-center">
-            No hay propuestas pendientes de aprobación. Pulsa &ldquo;Ejecutar Meta-Controlador Ahora&rdquo; o usa la pestaña Laboratorio.
-          </p>
-        ) : (
-          <div className="mt-4 divide-y divide-slate-800">
-            {pendingRecommendations.map((prop) => (
-              <div
-                key={prop.id}
-                className="py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-              >
-                <div className="space-y-1">
-                  <div className="text-xs font-mono text-slate-300">
-                    <strong className="text-emerald-400">{prop.id}</strong> · Tipo: {prop.type} · Par:{' '}
-                    {prop.instId} · Régimen: {prop.regime}
-                  </div>
-                  <p className="text-xs text-slate-200">{prop.reason}</p>
-                  <div className="text-xs font-mono tabular-nums text-slate-400">
-                    Profit Factor: {prop.metrics.profitFactor.toFixed(2)} · Sharpe:{' '}
-                    {prop.metrics.sharpeRatio.toFixed(2)} · Max DD:{' '}
-                    {prop.metrics.maxDrawdownPercent.toFixed(2)}% · Winrate:{' '}
-                    {prop.metrics.winratePercent.toFixed(1)}% ({prop.metrics.totalTrades} trades)
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => handleProposalDecision(prop.id, 'approve')}
-                    className="px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded transition-colors flex items-center gap-1 whitespace-nowrap"
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Aprobar y Aplicar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleProposalDecision(prop.id, 'reject')}
-                    className="px-3.5 py-1.5 text-xs font-medium text-rose-300 bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/30 rounded transition-colors flex items-center gap-1 whitespace-nowrap"
-                  >
-                    <XCircle className="h-3.5 w-3.5" />
-                    Rechazar
-                  </button>
-                </div>
-              </div>
-            ))}
           </div>
         )}
       </div>

@@ -5,6 +5,7 @@ import { botApi } from '../api/client.ts';
 
 const AUDIT_ACTIONS = [
   'ALL',
+  'AUTONOMOUS_STRATEGY_SWITCH',
   'LOGIN',
   'LOGOUT',
   'BOT_START',
@@ -44,7 +45,7 @@ export const AuditPage: React.FC = () => {
   }, [loadAudit]);
 
   return (
-    <div className="rounded-lg border border-slate-800 bg-[#111827] p-5 space-y-4">
+    <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 space-y-4 min-w-0">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800 pb-4">
         <div>
           <h2 className="text-base font-semibold text-slate-100 flex items-center gap-2">
@@ -52,7 +53,7 @@ export const AuditPage: React.FC = () => {
             Registro de Auditoría Persistente (Upstash audit_log:&lt;userId&gt;)
           </h2>
           <p className="text-xs text-slate-400">
-            Trazabilidad inmutable de cada acción manual del operador con filtros por acción y fecha
+            Trazabilidad inmutable de cada acción del sistema y del operador con filtros por acción y fecha
           </p>
         </div>
 
@@ -102,8 +103,8 @@ export const AuditPage: React.FC = () => {
           No hay registros de auditoría para los filtros seleccionados.
         </div>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs font-mono tabular-nums">
+        <div className="overflow-x-auto w-full">
+          <table className="w-full min-w-[600px] text-left border-collapse text-xs font-mono tabular-nums">
             <thead>
               <tr className="border-b border-slate-800 text-slate-400 font-sans">
                 <th className="py-2.5 pr-3">Fecha / Hora</th>

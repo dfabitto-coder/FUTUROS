@@ -116,53 +116,99 @@ export const SettingsPage: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Environment Selector: DEMO vs REAL */}
-      <div className="rounded-lg border border-slate-800 bg-[#111827] p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-base font-semibold text-slate-100 flex items-center gap-2">
-            <ShieldAlert className="h-4 w-4 text-amber-400" />
-            Entorno de Ejecución OKX (Demo vs Real)
-          </h2>
-          <p className="text-xs text-slate-400">
-            En modo DEMO el cliente inyecta <code className="font-mono">x-simulated-trading: 1</code> y conecta a{' '}
-            <code className="font-mono">wss://wspap.okx.com:8443</code>. El cambio a REAL exige escribir &ldquo;CONFIRMAR&rdquo;.
-          </p>
+      {/* Environment Selector & Modo Autónomo (Auto-Resume) Visual Switch */}
+      <div className="rounded-lg border border-slate-800 bg-[#111827] p-5 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div>
+            <h2 className="text-base font-semibold text-slate-100 flex items-center gap-2">
+              <ShieldAlert className="h-4 w-4 text-amber-400" />
+              Entorno de Ejecución OKX y Modo Autónomo
+            </h2>
+            <p className="text-xs text-slate-400">
+              En modo DEMO el cliente inyecta <code className="font-mono">x-simulated-trading: 1</code> y conecta a{' '}
+              <code className="font-mono">wss://wspap.okx.com:8443</code>. El cambio a REAL es directo sin bloqueo de confirmación manual.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Visual Switch: Modo Autónomo (Auto-Resume) - Enabled by default */}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={riskForm.autonomousMode !== false}
+              onClick={async () => {
+                const nextVal = !(riskForm.autonomousMode !== false);
+                const nextConfig = {
+                  ...riskForm,
+                  autonomousMode: nextVal,
+                  requireManualResumeAfterCooldown: !nextVal,
+                };
+                setRiskForm(nextConfig);
+                const res = await botApi.updateConfig({
+                  autonomousMode: nextVal,
+                  requireManualResumeAfterCooldown: !nextVal,
+                });
+                setFeedback(
+                  nextVal
+                    ? 'Modo Autónomo (Auto-Resume) ACTIVADO: el bot arrancará directamente en RUNNING y auto-aprobará estrategias.'
+                    : res.message
+                );
+                await onRefresh();
+              }}
+              className="flex items-center gap-2.5 px-3.5 py-2 rounded border border-slate-700 bg-[#0B0F17] text-xs font-medium text-slate-100 hover:border-slate-600 transition-colors"
+            >
+              <span>Modo Autónomo (Auto-Resume)</span>
+              <span
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                  riskForm.autonomousMode !== false ? 'bg-emerald-500' : 'bg-slate-600'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                    riskForm.autonomousMode !== false ? 'translate-x-4' : 'translate-x-1'
+                  }`}
+                />
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={async () => {
+                if (status.mode !== 'demo') {
+                  const res = await botApi.switchMode('demo');
+                  setFeedback(res.message);
+                  await onRefresh();
+                }
+              }}
+              className={`px-4 py-2 text-xs font-bold rounded transition-colors whitespace-nowrap ${
+                status.mode === 'demo'
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+              }`}
+            >
+              [ DEMO ] Simulación OKX
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (status.mode !== 'live') {
+                  onRequestLiveSwitch();
+                }
+              }}
+              className={`px-4 py-2 text-xs font-bold rounded transition-colors whitespace-nowrap ${
+                status.mode === 'live'
+                  ? 'bg-red-600 text-white'
+                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+              }`}
+            >
+              [ REAL ] Cuenta OKX Live
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={async () => {
-              if (status.mode !== 'demo') {
-                const res = await botApi.switchMode('demo');
-                setFeedback(res.message);
-                await onRefresh();
-              }
-            }}
-            className={`px-4 py-2 text-xs font-bold rounded transition-colors whitespace-nowrap ${
-              status.mode === 'demo'
-                ? 'bg-emerald-600 text-white'
-                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            [ DEMO ] Simulación OKX
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              if (status.mode !== 'live') {
-                onRequestLiveSwitch();
-              }
-            }}
-            className={`px-4 py-2 text-xs font-bold rounded transition-colors whitespace-nowrap ${
-              status.mode === 'live'
-                ? 'bg-red-600 text-white'
-                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            [ REAL ] Cuenta OKX Live
-          </button>
+        <div className="rounded border border-amber-500/40 bg-amber-950/30 px-4 py-3 text-xs text-amber-200 font-medium">
+          ⚠️ Advertencia Cuenta Real: El modo autónomo en cuenta real operará con tu dinero sin pedir permiso. Asegúrate de haber probado en Demo
         </div>
       </div>
 

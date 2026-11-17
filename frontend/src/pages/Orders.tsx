@@ -34,9 +34,9 @@ export const OrdersPage: React.FC<Props> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       {/* Daily Summary (estadisticas_diarias:<fecha>) */}
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="rounded-lg border border-slate-800 bg-[#111827] p-4">
           <div className="text-xs text-slate-400">Fecha Resumen Diario</div>
           <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-100">
@@ -76,12 +76,12 @@ export const OrdersPage: React.FC<Props> = ({
 
       {/* Open Positions with Manual Individual Close */}
       {openPositions.length > 0 && (
-        <div className="rounded-lg border border-slate-800 bg-[#111827] p-5">
+        <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 min-w-0">
           <h3 className="text-sm font-semibold text-slate-100 pb-3 border-b border-slate-800">
             Cierre Manual de Posiciones Individuales Activas (sin detener el bot)
           </h3>
-          <div className="mt-3 overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs font-mono tabular-nums">
+          <div className="mt-3 overflow-x-auto w-full">
+            <table className="w-full min-w-[600px] text-left border-collapse text-xs font-mono tabular-nums">
               <thead>
                 <tr className="border-b border-slate-800 text-slate-400 font-sans">
                   <th className="py-2 pr-3">Instrumento</th>
@@ -133,7 +133,7 @@ export const OrdersPage: React.FC<Props> = ({
       )}
 
       {/* Orders History Table (ordenes_recientes) */}
-      <div className="rounded-lg border border-slate-800 bg-[#111827] p-5">
+      <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 min-w-0">
         <div className="pb-3 border-b border-slate-800">
           <h2 className="text-base font-semibold text-slate-100">
             Historial de Órdenes e Idempotencia (ordenes_recientes · últimas 500 órdenes)
@@ -148,8 +148,8 @@ export const OrdersPage: React.FC<Props> = ({
             No se han registrado órdenes todavía.
           </div>
         ) : (
-          <div className="mt-3 overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs font-mono tabular-nums">
+          <div className="mt-3 overflow-x-auto w-full">
+            <table className="w-full min-w-[680px] text-left border-collapse text-xs font-mono tabular-nums">
               <thead>
                 <tr className="border-b border-slate-800 text-slate-400 font-sans">
                   <th className="py-2.5 pr-3">Fecha / Hora</th>

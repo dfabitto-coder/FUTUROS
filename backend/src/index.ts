@@ -61,9 +61,14 @@ export async function startBotServer(): Promise<http.Server> {
   app.use('/api/notifications', notificationsRouter);
   app.use('/api/audit', auditRouter);
 
-  // Seed default operator user and run startup state reconciliation with OKX
+  // Seed default operator user and run 100% Autonomous Auto-Resume (RUNNING) reconciliation with OKX
   await ensureDefaultUserSeeded();
-  await botEngine.initializeAndReconcile(DEFAULT_OPERATOR_ID, DEFAULT_OPERATOR_EMAIL);
+  const autoStartOnBoot = process.env.AUTO_START_ON_BOOT !== 'false';
+  await botEngine.initializeAndReconcile(
+    DEFAULT_OPERATOR_ID,
+    DEFAULT_OPERATOR_EMAIL,
+    autoStartOnBoot
+  );
 
   // Mount Vite middleware in development or static dist in production
   if (process.env.NODE_ENV !== 'production') {
@@ -82,7 +87,11 @@ export async function startBotServer(): Promise<http.Server> {
 
   const PORT = Number(process.env.PORT || 3000);
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`[BOT OKX] Full-stack server running on http://0.0.0.0:${PORT}`);
+    console.log(
+      `[RiskGuard OKX Bot] Server running on http://0.0.0.0:${PORT} | Autonomous Auto-Resume: ${
+        autoStartOnBoot ? 'ENABLED' : 'DISABLED'
+      } | State: ${botEngine.getState()}`
+    );
   });
 
   // Graceful Shutdown Handler (SIGTERM & SIGINT with 10s timeout)

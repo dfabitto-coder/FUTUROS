@@ -181,7 +181,7 @@ export const DashboardPage: React.FC<Props> = ({
       </div>
 
       {/* KPI Metrics Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="rounded-lg border border-slate-800 bg-[#111827] p-5">
           <div className="text-xs text-slate-400">Equity Total ({status.mode.toUpperCase()})</div>
           <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-slate-100">
@@ -235,7 +235,7 @@ export const DashboardPage: React.FC<Props> = ({
       {/* Main Split: Open Positions Table + Portfolio Risk & Quick Execution Widget */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Open Positions Table (2 cols) */}
-        <div className="lg:col-span-2 rounded-lg border border-slate-800 bg-[#111827] p-5">
+        <div className="lg:col-span-2 rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-800">
             <div>
               <h2 className="text-base font-semibold text-slate-100">
@@ -247,7 +247,7 @@ export const DashboardPage: React.FC<Props> = ({
             </div>
 
             {/* Quick Demo Order Execution for immediate testing */}
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <select
                 value={selectedPair}
                 onChange={(e) => setSelectedPair(e.target.value)}
@@ -290,8 +290,8 @@ export const DashboardPage: React.FC<Props> = ({
               </p>
             </div>
           ) : (
-            <div className="mt-4 overflow-x-auto">
-              <table className="w-full text-left border-collapse">
+            <div className="mt-4 overflow-x-auto w-full">
+              <table className="w-full min-w-[640px] text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-800 text-xs text-slate-400">
                     <th className="py-2.5 pr-3 font-medium">Instrumento</th>

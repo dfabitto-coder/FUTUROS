@@ -48,6 +48,7 @@ export interface StrategyConfig {
   maxConsecutiveLosses: number;
   cooldownHours: number;
   requireManualResumeAfterCooldown: boolean;
+  autonomousMode?: boolean;
 }
 
 export interface Position {
@@ -145,6 +146,8 @@ export interface BotStatusSnapshot {
   activeRegime: MarketRegime;
   portfolioRiskPercent: number;
   correlationMatrix: Record<string, Record<string, number>>;
+  telegramConfigured?: boolean;
+  autoStartOnBoot?: boolean;
 }
 
 export interface DailyStats {

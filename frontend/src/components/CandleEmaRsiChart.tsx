@@ -145,14 +145,25 @@ export const CandleEmaRsiChart: React.FC<Props> = ({
 
     const handleResize = () => {
       if (mainEl && rsiEl) {
-        mainChart.applyOptions({ width: mainEl.clientWidth });
-        rsiChart.applyOptions({ width: rsiEl.clientWidth });
+        const nextMainWidth = Math.max(240, mainEl.clientWidth);
+        const nextRsiWidth = Math.max(240, rsiEl.clientWidth);
+        mainChart.applyOptions({ width: nextMainWidth });
+        rsiChart.applyOptions({ width: nextRsiWidth });
       }
     };
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null;
+    if (resizeObserver) {
+      resizeObserver.observe(mainEl);
+    }
 
     window.addEventListener('resize', handleResize);
 
     return () => {
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+      }
       window.removeEventListener('resize', handleResize);
       mainChart.remove();
       rsiChart.remove();
@@ -162,9 +173,9 @@ export const CandleEmaRsiChart: React.FC<Props> = ({
   const latest = candles[candles.length - 1];
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-4 text-xs text-slate-400 px-1">
-        <div className="flex items-center gap-4 font-mono tabular-nums">
+    <div className="space-y-3 w-full max-w-full overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-4 text-xs text-slate-400 px-1">
+        <div className="flex flex-wrap items-center gap-3 sm:gap-4 font-mono tabular-nums">
           <span>
             Cierre: <strong className="text-slate-100">{latest?.c ?? '—'}</strong>
           </span>
@@ -183,11 +194,11 @@ export const CandleEmaRsiChart: React.FC<Props> = ({
 
       <div
         ref={mainContainerRef}
-        className="w-full h-[300px] rounded border border-slate-800 overflow-hidden bg-[#0B0F17]"
+        className="w-full max-w-full h-[260px] sm:h-[300px] rounded border border-slate-800 overflow-hidden bg-[#0B0F17]"
       />
       <div
         ref={rsiContainerRef}
-        className="w-full h-[130px] rounded border border-slate-800 overflow-hidden bg-[#0B0F17]"
+        className="w-full max-w-full h-[120px] sm:h-[130px] rounded border border-slate-800 overflow-hidden bg-[#0B0F17]"
       />
     </div>
   );

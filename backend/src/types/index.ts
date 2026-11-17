@@ -61,7 +61,8 @@ export interface StrategyConfig {
   correlationRiskLimit: number;    // Default 0.80
   maxConsecutiveLosses: number;    // Default 3
   cooldownHours: number;           // Default 4
-  requireManualResumeAfterCooldown: boolean; // Default true
+  requireManualResumeAfterCooldown: boolean; // Default false
+  autonomousMode?: boolean;        // Default true (Modo 100% Desatendido / Auto-Resume)
 }
 
 export interface Position {
@@ -139,6 +140,7 @@ export interface AuditEntry {
     | 'STRATEGY_CONFIG_UPDATE'
     | 'TELEGRAM_CONFIG_UPDATE'
     | 'MANUAL_POSITION_CLOSE'
+    | 'AUTONOMOUS_STRATEGY_SWITCH'
     | 'SHUTDOWN'
     | 'STARTUP_RECONCILIATION';
   details: string;
@@ -276,4 +278,6 @@ export interface BotStatusSnapshot {
   activeRegime: MarketRegime;
   portfolioRiskPercent: number;
   correlationMatrix: Record<string, Record<string, number>>;
+  telegramConfigured?: boolean;
+  autoStartOnBoot?: boolean;
 }

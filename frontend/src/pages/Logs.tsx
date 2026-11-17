@@ -24,7 +24,7 @@ export const LogsPage: React.FC<Props> = ({ logs }) => {
   });
 
   return (
-    <div className="rounded-lg border border-slate-800 bg-[#111827] p-5 space-y-4">
+    <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 space-y-4 min-w-0">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800 pb-4">
         <div>
           <h2 className="text-base font-semibold text-slate-100">
@@ -35,14 +35,14 @@ export const LogsPage: React.FC<Props> = ({ logs }) => {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 p-1 bg-[#0B0F17] rounded border border-slate-800">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full md:w-auto">
+          <div className="flex items-center gap-1 p-1 bg-[#0B0F17] rounded border border-slate-800 overflow-x-auto max-w-full">
             {LEVELS.map((lvl) => (
               <button
                 key={lvl}
                 type="button"
                 onClick={() => setSelectedLevel(lvl)}
-                className={`px-2.5 py-1 text-xs font-mono rounded transition-colors whitespace-nowrap ${
+                className={`px-2.5 py-1 text-xs font-mono rounded transition-colors whitespace-nowrap shrink-0 ${
                   selectedLevel === lvl
                     ? 'bg-slate-800 text-slate-100 font-semibold'
                     : 'text-slate-400 hover:text-slate-200'
@@ -58,7 +58,7 @@ export const LogsPage: React.FC<Props> = ({ logs }) => {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Filtrar componente o mensaje..."
-            className="rounded border border-slate-700 bg-[#0B0F17] px-3 py-1.5 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+            className="w-full sm:w-56 rounded border border-slate-700 bg-[#0B0F17] px-3 py-1.5 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
           />
         </div>
       </div>
@@ -68,8 +68,8 @@ export const LogsPage: React.FC<Props> = ({ logs }) => {
           No hay eventos registrados para el filtro seleccionado.
         </div>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs font-mono tabular-nums">
+        <div className="overflow-x-auto w-full">
+          <table className="w-full min-w-[560px] text-left border-collapse text-xs font-mono tabular-nums">
             <thead>
               <tr className="border-b border-slate-800 text-slate-400 font-sans">
                 <th className="py-2 pr-3">Timestamp</th>

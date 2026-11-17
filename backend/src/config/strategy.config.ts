@@ -35,7 +35,8 @@ export const DEFAULT_STRATEGY_CONFIG: StrategyConfig = {
   correlationRiskLimit: 0.80,
   maxConsecutiveLosses: 3,
   cooldownHours: 4,
-  requireManualResumeAfterCooldown: true,
+  requireManualResumeAfterCooldown: false,
+  autonomousMode: true,
 };
 
 export const DEFAULT_WATCHLIST: string[] = [
