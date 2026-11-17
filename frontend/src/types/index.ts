@@ -1,0 +1,205 @@
+export type BotState = 'STOPPED' | 'RUNNING' | 'PAUSED' | 'KILLED';
+export type TradingMode = 'demo' | 'live';
+export type MarketRegime = 'TRENDING_UP' | 'TRENDING_DOWN' | 'RANGING' | 'HIGH_VOLATILITY';
+export type Sector = 'L1' | 'DeFi' | 'Memes' | 'Infra' | 'L2';
+
+export type ActiveTab =
+  | 'dashboard'
+  | 'strategy'
+  | 'lab'
+  | 'logs'
+  | 'orders'
+  | 'notifications'
+  | 'settings'
+  | 'audit';
+
+export interface StrategyConfig {
+  activeStrategyId: 'ema_rsi' | 'bollinger_trend' | 'mean_reversion';
+  emaFast: number;
+  emaSlow: number;
+  rsiPeriod: number;
+  rsiLongMax: number;
+  rsiShortMin: number;
+  executionTimeframe: '1m' | '5m' | '15m' | '1H';
+  confirmationTimeframe: '15m' | '1H' | '4H';
+  enableMultiTimeframeFilter: boolean;
+  enableFundingRateFilter: boolean;
+  maxAdverseFundingRate: number;
+  enableAtrFilter: boolean;
+  atrPeriod: number;
+  atrLookback: number;
+  atrMinPercentile: number;
+  atrMaxPercentile: number;
+  inverseAtrSizing: boolean;
+  riskPercent: number;
+  stopLossPercent: number;
+  takeProfitPercent: number;
+  trailingStopEnabled: boolean;
+  trailingStopPercent: number;
+  breakEvenEnabled: boolean;
+  breakEvenTriggerPercent: number;
+  minTimeBetweenTradesMs: number;
+  maxDailyLossPercentDemo: number;
+  maxDailyLossPercentLive: number;
+  maxOrdersPerHour: number;
+  maxTotalOpenPositions: number;
+  maxOpenPositionsPerSector: number;
+  correlationRiskLimit: number;
+  maxConsecutiveLosses: number;
+  cooldownHours: number;
+  requireManualResumeAfterCooldown: boolean;
+}
+
+export interface Position {
+  posId: string;
+  instId: string;
+  side: 'long' | 'short';
+  sz: number;
+  avgPx: number;
+  markPx: number;
+  upl: number;
+  uplRatio: number;
+  stopLossPx: number;
+  takeProfitPx: number;
+  initialStopLossPx: number;
+  breakEvenActivated: boolean;
+  trailingActivated: boolean;
+  highestPx: number;
+  lowestPx: number;
+  openedAt: number;
+  mode: TradingMode;
+  sector: Sector;
+  strategyId: string;
+  clOrdId: string;
+  orphan?: boolean;
+}
+
+export interface OrderRecord {
+  ordId: string;
+  clOrdId: string;
+  instId: string;
+  side: 'buy' | 'sell';
+  posSide: 'long' | 'short';
+  ordType: 'market' | 'limit';
+  sz: number;
+  px: number;
+  stopLossPx?: number;
+  takeProfitPx?: number;
+  state: 'filled' | 'canceled' | 'rejected' | 'pending';
+  pnl?: number;
+  pnlPercent?: number;
+  fee?: number;
+  reason: string;
+  mode: TradingMode;
+  strategyId: string;
+  createdAt: number;
+}
+
+export interface LogEntry {
+  id: string;
+  ts: number;
+  level: 'INFO' | 'SIGNAL' | 'WARN' | 'ERROR' | 'RISK' | 'KILL';
+  component: string;
+  message: string;
+}
+
+export interface AuditEntry {
+  id: string;
+  userId: string;
+  userEmail: string;
+  ts: number;
+  action: string;
+  details: string;
+  mode: TradingMode;
+}
+
+export interface AccountBalance {
+  totalEqUsdt: number;
+  availEqUsdt: number;
+  frozenUsdt: number;
+  unrealizedPnlUsdt: number;
+  dailyRealizedPnlUsdt: number;
+  dailyRealizedPnlPercent: number;
+  initialDailyBalanceUsdt: number;
+  mode: TradingMode;
+  source: 'okx_api' | 'demo_simulator';
+  updatedAt: number;
+}
+
+export interface BotStatusSnapshot {
+  state: BotState;
+  mode: TradingMode;
+  killReason: string | null;
+  cooldownUntil: number | null;
+  consecutiveLosses: number;
+  consecutiveOrderErrors: number;
+  ordersLastHour: number;
+  lastTransitionTs: number;
+  lastActivationTs: number | null;
+  lastProcessedCandleTs: number | null;
+  wsConnected: boolean;
+  wsLastMessageTs: number | null;
+  wsDisconnectedSeconds: number;
+  activeInstId: string;
+  watchlist: string[];
+  activeRegime: MarketRegime;
+  portfolioRiskPercent: number;
+  correlationMatrix: Record<string, Record<string, number>>;
+}
+
+export interface DailyStats {
+  date: string;
+  pnlUsdt: number;
+  tradesCount: number;
+  winsCount: number;
+  lossesCount: number;
+  maxDrawdownPercent: number;
+  startingBalanceUsdt: number;
+}
+
+export interface FullBotSnapshot {
+  status: BotStatusSnapshot;
+  balance: AccountBalance;
+  openPositions: Position[];
+  config: StrategyConfig;
+  dailyStats: DailyStats;
+  recentLogs: LogEntry[];
+  recentOrders: OrderRecord[];
+}
+
+export interface StrategyProposal {
+  id: string;
+  type: 'strategy_switch' | 'parameter_optimization' | 'walk_forward';
+  createdAt: number;
+  status: 'pending' | 'approved' | 'rejected';
+  instId: string;
+  timeframe: string;
+  regime: MarketRegime;
+  recommendedStrategyId?: 'ema_rsi' | 'bollinger_trend' | 'mean_reversion';
+  proposedParams?: Partial<StrategyConfig>;
+  metrics: {
+    profitFactor: number;
+    maxDrawdownPercent: number;
+    sharpeRatio: number;
+    winratePercent: number;
+    totalTrades: number;
+    netPnlPercent: number;
+    inSampleReturnPercent?: number;
+    outOfSampleReturnPercent?: number;
+    oosEfficiencyRatio?: number;
+    verdict?: 'PASA' | 'RECHAZADO';
+  };
+  reason: string;
+}
+
+export interface ChartCandlePoint {
+  ts: number;
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+  vol: number;
+  emaFast: number;
+  emaSlow: number;
+  rsi: number;
+}

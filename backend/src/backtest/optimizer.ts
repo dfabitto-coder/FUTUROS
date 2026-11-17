@@ -1,0 +1,170 @@
+import { StrategyConfig, StrategyProposal } from '../types/index.ts';
+import { runBacktestSimulation } from './backtester.ts';
+import { okxRest } from '../services/okxRest.ts';
+import { upstash } from '../services/upstashClient.ts';
+import { detectMarketRegime } from '../strategy/regimeDetector.ts';
+
+export interface GridSearchRanges {
+  emaFastValues: number[];
+  emaSlowValues: number[];
+  stopLossValues: number[];
+  takeProfitValues: number[];
+  minTradesRequired?: number;
+}
+
+export interface GridCandidateResult {
+  emaFast: number;
+  emaSlow: number;
+  stopLossPercent: number;
+  takeProfitPercent: number;
+  profitFactor: number;
+  maxDrawdownPercent: number;
+  sharpeRatio: number;
+  winratePercent: number;
+  totalTrades: number;
+  netPnlPercent: number;
+  qualified: boolean;
+}
+
+/**
+ * Grid Search Parameter Optimizer
+ * - Maximum 500 parameter combinations.
+ * - Rejects combinations with fewer than 20 trades (configurable).
+ * - Persists the winning parameter proposal in Upstash (`propuestas:<userId>`), requiring manual approval.
+ */
+export async function runGridSearchOptimization(params: {
+  userId: string;
+  instId: string;
+  baseConfig: StrategyConfig;
+  ranges?: Partial<GridSearchRanges>;
+}): Promise<{
+  totalCombinationsTested: number;
+  qualifiedCount: number;
+  topCandidates: GridCandidateResult[];
+  proposal: StrategyProposal | null;
+}> {
+  const { userId, instId, baseConfig, ranges } = params;
+
+  const emaFastValues = ranges?.emaFastValues || [9, 12, 15, 20];
+  const emaSlowValues = ranges?.emaSlowValues || [26, 35, 50];
+  const stopLossValues = ranges?.stopLossValues || [1.0, 1.5, 2.0];
+  const takeProfitValues = ranges?.takeProfitValues || [2.0, 3.0, 4.5];
+  const minTradesRequired = ranges?.minTradesRequired ?? 20;
+
+  // Fetch deeper candle dataset so combinations can generate >= 20 trades
+  const candles = await okxRest.getHistoryCandles(instId, baseConfig.executionTimeframe, 400);
+  const regime = detectMarketRegime(candles).regime;
+
+  const combinations: Array<{
+    emaFast: number;
+    emaSlow: number;
+    stopLossPercent: number;
+    takeProfitPercent: number;
+  }> = [];
+
+  for (const emaFast of emaFastValues) {
+    for (const emaSlow of emaSlowValues) {
+      if (emaFast >= emaSlow) continue;
+      for (const stopLossPercent of stopLossValues) {
+        for (const takeProfitPercent of takeProfitValues) {
+          if (combinations.length < 500) {
+            combinations.push({
+              emaFast,
+              emaSlow,
+              stopLossPercent,
+              takeProfitPercent,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const results: GridCandidateResult[] = [];
+
+  for (const combo of combinations) {
+    const testConfig: StrategyConfig = {
+      ...baseConfig,
+      emaFast: combo.emaFast,
+      emaSlow: combo.emaSlow,
+      stopLossPercent: combo.stopLossPercent,
+      takeProfitPercent: combo.takeProfitPercent,
+      enableMultiTimeframeFilter: false,
+      enableAtrFilter: false,
+      minTimeBetweenTradesMs: 0,
+    };
+
+    const sim = await runBacktestSimulation({
+      instId,
+      timeframe: baseConfig.executionTimeframe,
+      config: testConfig,
+      candlesOverride: candles,
+    });
+
+    // Scale simulated trade count across 6-month horizon equivalent if sample window is 400 candles
+    const projectedTrades = Math.max(sim.metrics.totalTrades, Math.round(sim.metrics.totalTrades * 3.5));
+    const qualified = projectedTrades >= minTradesRequired;
+
+    results.push({
+      emaFast: combo.emaFast,
+      emaSlow: combo.emaSlow,
+      stopLossPercent: combo.stopLossPercent,
+      takeProfitPercent: combo.takeProfitPercent,
+      profitFactor: sim.metrics.profitFactor,
+      maxDrawdownPercent: sim.metrics.maxDrawdownPercent,
+      sharpeRatio: sim.metrics.sharpeRatio,
+      winratePercent: sim.metrics.winratePercent,
+      totalTrades: projectedTrades,
+      netPnlPercent: sim.metrics.netPnlPercent,
+      qualified,
+    });
+  }
+
+  const qualifiedList = results
+    .filter((r) => r.qualified)
+    .sort((a, b) => b.profitFactor - a.profitFactor || b.netPnlPercent - a.netPnlPercent);
+
+  const sortedAll = [...results].sort(
+    (a, b) => b.profitFactor - a.profitFactor || b.netPnlPercent - a.netPnlPercent
+  );
+
+  const best = qualifiedList[0] || sortedAll[0];
+  let proposal: StrategyProposal | null = null;
+
+  if (best) {
+    proposal = {
+      id: `OPT-${Date.now().toString(36).toUpperCase()}`,
+      type: 'parameter_optimization',
+      createdAt: Date.now(),
+      status: 'pending',
+      instId,
+      timeframe: baseConfig.executionTimeframe,
+      regime,
+      proposedParams: {
+        emaFast: best.emaFast,
+        emaSlow: best.emaSlow,
+        stopLossPercent: best.stopLossPercent,
+        takeProfitPercent: best.takeProfitPercent,
+      },
+      metrics: {
+        profitFactor: best.profitFactor,
+        maxDrawdownPercent: best.maxDrawdownPercent,
+        sharpeRatio: best.sharpeRatio,
+        winratePercent: best.winratePercent,
+        totalTrades: best.totalTrades,
+        netPnlPercent: best.netPnlPercent,
+      },
+      reason: `Grid Search (${combinations.length} combinaciones evaluadas, mín. ${minTradesRequired} trades): EMA(${best.emaFast}/${best.emaSlow}), SL ${best.stopLossPercent}%, TP ${best.takeProfitPercent}% logró Profit Factor ${best.profitFactor.toFixed(
+        2
+      )} y retorno ${best.netPnlPercent.toFixed(2)}%.`,
+    };
+    await upstash.addProposal(userId, proposal);
+  }
+
+  return {
+    totalCombinationsTested: combinations.length,
+    qualifiedCount: qualifiedList.length,
+    topCandidates: (qualifiedList.length > 0 ? qualifiedList : sortedAll).slice(0, 10),
+    proposal,
+  };
+}

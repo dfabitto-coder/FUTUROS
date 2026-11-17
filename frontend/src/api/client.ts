@@ -1,0 +1,372 @@
+import {
+  AuditEntry,
+  ChartCandlePoint,
+  FullBotSnapshot,
+  LogEntry,
+  MarketRegime,
+  OrderRecord,
+  Position,
+  StrategyConfig,
+  StrategyProposal,
+  TradingMode,
+} from '../types/index.ts';
+
+const TOKEN_STORAGE_KEY = 'bot_okx_session_token';
+
+export function getStoredSessionToken(): string | null {
+  return localStorage.getItem(TOKEN_STORAGE_KEY);
+}
+
+export function setStoredSessionToken(token: string | null): void {
+  if (token) {
+    localStorage.setItem(TOKEN_STORAGE_KEY, token);
+  } else {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+  }
+}
+
+async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const token = getStoredSessionToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((options.headers as Record<string, string>) || {}),
+  };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  const res = await fetch(path, {
+    ...options,
+    headers,
+    credentials: 'include',
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || data.message || `HTTP Error ${res.status}`);
+  }
+  return data as T;
+}
+
+export const botApi = {
+  // Auth
+  login: (email: string, password: string) =>
+    apiRequest<{ ok: boolean; sessionId: string; user: { userId: string; email: string } }>(
+      '/api/auth/login',
+      { method: 'POST', body: JSON.stringify({ email, password }) }
+    ),
+  register: (email: string, password: string) =>
+    apiRequest<{ ok: boolean; sessionId: string; user: { userId: string; email: string } }>(
+      '/api/auth/register',
+      { method: 'POST', body: JSON.stringify({ email, password }) }
+    ),
+  logout: () => apiRequest<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  me: () =>
+    apiRequest<{
+      ok: boolean;
+      user: { userId: string; email: string };
+      defaultOperatorEmail: string;
+    }>('/api/auth/me'),
+
+  // Bot Control & Snapshot
+  getSnapshot: () => apiRequest<FullBotSnapshot>('/api/bot/snapshot'),
+  getChart: (instId: string) =>
+    apiRequest<{
+      instId: string;
+      timeframe: string;
+      regime: MarketRegime;
+      candles: ChartCandlePoint[];
+      lastSignal: {
+        action: string;
+        reason: string;
+        indicators: {
+          emaFastCurr: number;
+          emaSlowCurr: number;
+          rsiCurr: number;
+          atrCurr: number;
+          atrPercentile: number;
+          htfTrend: string;
+          fundingRate: number;
+        };
+      } | null;
+    }>(`/api/bot/chart?instId=${encodeURIComponent(instId)}`),
+
+  startBot: () => apiRequest<{ ok: boolean; message: string }>('/api/bot/start', { method: 'POST' }),
+  pauseBot: () => apiRequest<{ ok: boolean; message: string }>('/api/bot/pause', { method: 'POST' }),
+  stopBot: () => apiRequest<{ ok: boolean; message: string }>('/api/bot/stop', { method: 'POST' }),
+  resetKill: () =>
+    apiRequest<{ ok: boolean; message: string }>('/api/bot/reset-kill', { method: 'POST' }),
+  panicButton: () =>
+    apiRequest<{ ok: boolean; closedCount: number; message: string }>('/api/bot/panic', {
+      method: 'POST',
+    }),
+  switchMode: (mode: TradingMode, confirmationText?: string) =>
+    apiRequest<{ ok: boolean; message: string }>('/api/bot/mode', {
+      method: 'POST',
+      body: JSON.stringify({ mode, confirmationText }),
+    }),
+  updateConfig: (partial: Partial<StrategyConfig>) =>
+    apiRequest<{ ok: boolean; config: StrategyConfig; message: string }>('/api/bot/config', {
+      method: 'PUT',
+      body: JSON.stringify(partial),
+    }),
+  updateWatchlist: (watchlist: string[], activeInstId?: string) =>
+    apiRequest<{ ok: boolean; watchlist: string[]; activeInstId: string }>('/api/bot/watchlist', {
+      method: 'PUT',
+      body: JSON.stringify({ watchlist, activeInstId }),
+    }),
+  setActivePair: (instId: string) =>
+    apiRequest<{ ok: boolean; activeInstId: string }>('/api/bot/active-pair', {
+      method: 'POST',
+      body: JSON.stringify({ instId }),
+    }),
+  evaluateNow: (instId: string) =>
+    apiRequest<{ executed: boolean; message: string }>('/api/bot/evaluate-now', {
+      method: 'POST',
+      body: JSON.stringify({ instId }),
+    }),
+
+  // Credentials
+  getCredentialsStatus: () =>
+    apiRequest<{
+      demoConfigured: boolean;
+      demoMaskedKey: string;
+      liveConfigured: boolean;
+      liveMaskedKey: string;
+    }>('/api/bot/credentials-status'),
+  saveCredentials: (payload: {
+    mode: TradingMode;
+    apiKey: string;
+    secretKey: string;
+    passphrase: string;
+  }) =>
+    apiRequest<{ ok: boolean; message: string }>('/api/bot/credentials', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  // Orders & Positions
+  getOrders: () =>
+    apiRequest<{
+      orders: OrderRecord[];
+      dailyStats: {
+        date: string;
+        pnlUsdt: number;
+        tradesCount: number;
+        winsCount: number;
+        lossesCount: number;
+        maxDrawdownPercent: number;
+      };
+      openPositions: Position[];
+    }>('/api/orders'),
+  sendDemoOrder: (instId: string, side: 'long' | 'short') =>
+    apiRequest<{ ok: boolean; message: string; order?: OrderRecord }>('/api/orders/demo-order', {
+      method: 'POST',
+      body: JSON.stringify({ instId, side }),
+    }),
+  closePosition: (posId: string) =>
+    apiRequest<{ ok: boolean; message: string }>('/api/orders/close-position', {
+      method: 'POST',
+      body: JSON.stringify({ posId }),
+    }),
+
+  // Logs
+  getLogs: (level = 'ALL') =>
+    apiRequest<{ logs: LogEntry[] }>(`/api/logs?level=${encodeURIComponent(level)}&limit=250`),
+
+  // Lab: Backtesting, Optimizer, Walk-Forward, MetaController & Proposals
+  getProposals: () => apiRequest<{ proposals: StrategyProposal[] }>('/api/proposals'),
+  runBacktest: (params: {
+    instId: string;
+    timeframe: string;
+    candlesCount: number;
+    customParams?: Partial<StrategyConfig>;
+  }) =>
+    apiRequest<{
+      ok: boolean;
+      result: {
+        id: string;
+        instId: string;
+        timeframe: string;
+        storageSource: string;
+        candlesCount: number;
+        metrics: {
+          profitFactor: number;
+          maxDrawdownPercent: number;
+          sharpeRatio: number;
+          winratePercent: number;
+          totalTrades: number;
+          winningTrades: number;
+          losingTrades: number;
+          netPnlUsdt: number;
+          netPnlPercent: number;
+          regimeDetected: MarketRegime;
+        };
+        equityCurve: Array<{ ts: number; equity: number; drawdownPercent: number }>;
+        trades: Array<{
+          entryTs: number;
+          exitTs: number;
+          side: 'long' | 'short';
+          entryPx: number;
+          exitPx: number;
+          sz: number;
+          pnlUsdt: number;
+          pnlPercent: number;
+          exitReason: string;
+        }>;
+      };
+    }>('/api/proposals/backtest', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+  runOptimizer: (instId: string, minTradesRequired = 20) =>
+    apiRequest<{
+      ok: boolean;
+      report: {
+        totalCombinationsTested: number;
+        qualifiedCount: number;
+        topCandidates: Array<{
+          emaFast: number;
+          emaSlow: number;
+          stopLossPercent: number;
+          takeProfitPercent: number;
+          profitFactor: number;
+          maxDrawdownPercent: number;
+          sharpeRatio: number;
+          winratePercent: number;
+          totalTrades: number;
+          netPnlPercent: number;
+        }>;
+        proposal: StrategyProposal | null;
+      };
+    }>('/api/proposals/optimize', {
+      method: 'POST',
+      body: JSON.stringify({ instId, minTradesRequired }),
+    }),
+  runWalkForward: (instId: string, inSampleRatio = 0.7) =>
+    apiRequest<{
+      ok: boolean;
+      report: {
+        instId: string;
+        timeframe: string;
+        inSampleCandles: number;
+        outOfSampleCandles: number;
+        bestParams: {
+          emaFast: number;
+          emaSlow: number;
+          stopLossPercent: number;
+          takeProfitPercent: number;
+        };
+        inSampleMetrics: {
+          profitFactor: number;
+          netPnlPercent: number;
+          winratePercent: number;
+          maxDrawdownPercent: number;
+        };
+        outOfSampleMetrics: {
+          profitFactor: number;
+          netPnlPercent: number;
+          winratePercent: number;
+          maxDrawdownPercent: number;
+          totalTrades: number;
+          sharpeRatio: number;
+        };
+        efficiencyRatioPercent: number;
+        verdict: 'PASA' | 'RECHAZADO';
+        proposal: StrategyProposal;
+      };
+    }>('/api/proposals/walk-forward', {
+      method: 'POST',
+      body: JSON.stringify({ instId, inSampleRatio }),
+    }),
+  runMetaController: (instId: string) =>
+    apiRequest<{
+      ok: boolean;
+      report: {
+        regime: MarketRegime;
+        rankings: Array<{
+          strategyId: string;
+          name: string;
+          profitFactor: number;
+          maxDrawdownPercent: number;
+          sharpeRatio: number;
+          winratePercent: number;
+          totalTrades: number;
+          netPnlPercent: number;
+        }>;
+        proposal: StrategyProposal;
+      };
+    }>('/api/proposals/meta-evaluate', {
+      method: 'POST',
+      body: JSON.stringify({ instId }),
+    }),
+  approveProposal: (id: string) =>
+    apiRequest<{ ok: boolean; message: string; proposal: StrategyProposal }>(
+      `/api/proposals/${id}/approve`,
+      { method: 'POST' }
+    ),
+  rejectProposal: (id: string) =>
+    apiRequest<{ ok: boolean; message: string; proposal: StrategyProposal }>(
+      `/api/proposals/${id}/reject`,
+      { method: 'POST' }
+    ),
+
+  // Telegram Notifications
+  getTelegramConfig: () =>
+    apiRequest<{
+      configured: boolean;
+      maskedToken: string;
+      chatId: string;
+      events: {
+        tradeOpen: boolean;
+        tradeClose: boolean;
+        killSwitch: boolean;
+        criticalError: boolean;
+        healthCheckFail: boolean;
+        dailySummary: boolean;
+        strategyRecommendation: boolean;
+        lifecycle: boolean;
+      };
+    }>('/api/notifications'),
+  saveTelegramConfig: (payload: {
+    botToken?: string;
+    chatId?: string;
+    events: {
+      tradeOpen: boolean;
+      tradeClose: boolean;
+      killSwitch: boolean;
+      criticalError: boolean;
+      healthCheckFail: boolean;
+      dailySummary: boolean;
+      strategyRecommendation: boolean;
+      lifecycle: boolean;
+    };
+  }) =>
+    apiRequest<{ ok: boolean; message: string }>('/api/notifications', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  testTelegram: () =>
+    apiRequest<{ ok: boolean; message: string }>('/api/notifications/test', {
+      method: 'POST',
+    }),
+
+  // Audit Log
+  getAuditLogs: (action = 'ALL', date = '') =>
+    apiRequest<{ entries: AuditEntry[] }>(
+      `/api/audit?action=${encodeURIComponent(action)}&date=${encodeURIComponent(date)}`
+    ),
+
+  // Health
+  getHealthDetailed: () =>
+    apiRequest<{
+      status: string;
+      uptimeSeconds: number;
+      memoryMb: { rss: number; heapUsed: number; heapTotal: number };
+      openPositionsCount: number;
+      lastProcessedCandleTs: number | null;
+      lastError: string | null;
+      upstash: { connected: boolean; driver: string; latencyMs: number };
+      okxWebSocket: { connected: boolean; endpoint: string; disconnectedSeconds: number };
+    }>('/api/health/detailed'),
+};

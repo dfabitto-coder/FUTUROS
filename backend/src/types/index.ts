@@ -1,0 +1,279 @@
+export type BotState = 'STOPPED' | 'RUNNING' | 'PAUSED' | 'KILLED';
+
+export type TradingMode = 'demo' | 'live';
+
+export type MarketRegime = 'TRENDING_UP' | 'TRENDING_DOWN' | 'RANGING' | 'HIGH_VOLATILITY';
+
+export type Sector = 'L1' | 'DeFi' | 'Memes' | 'Infra' | 'L2';
+
+export interface Candle {
+  ts: number;       // Opening time in ms
+  o: number;        // Open price
+  h: number;        // High price
+  l: number;        // Low price
+  c: number;        // Close price
+  vol: number;      // Volume in contracts/base
+  confirm: boolean; // True ONLY when candle is closed (confirm === '1' in OKX)
+}
+
+export interface InstrumentInfo {
+  instId: string;
+  instType: 'SWAP' | 'SPOT';
+  lotSz: number;
+  minSz: number;
+  tickSz: number;
+  ctVal: number;
+  sector: Sector;
+}
+
+export interface StrategyConfig {
+  activeStrategyId: 'ema_rsi' | 'bollinger_trend' | 'mean_reversion';
+  emaFast: number;
+  emaSlow: number;
+  rsiPeriod: number;
+  rsiLongMax: number;
+  rsiShortMin: number;
+  executionTimeframe: '1m' | '5m' | '15m' | '1H';
+  confirmationTimeframe: '15m' | '1H' | '4H';
+  enableMultiTimeframeFilter: boolean;
+  enableFundingRateFilter: boolean;
+  maxAdverseFundingRate: number; // e.g. 0.0005 (0.05% per 8h)
+  enableAtrFilter: boolean;
+  atrPeriod: number;
+  atrLookback: number;
+  atrMinPercentile: number;
+  atrMaxPercentile: number;
+  inverseAtrSizing: boolean;
+  riskPercent: number;           // e.g. 1.0% of balance per trade
+  stopLossPercent: number;       // e.g. 1.5%
+  takeProfitPercent: number;     // e.g. 3.0%
+  trailingStopEnabled: boolean;
+  trailingStopPercent: number;   // e.g. 0.8%
+  breakEvenEnabled: boolean;
+  breakEvenTriggerPercent: number; // e.g. 1.0%
+  minTimeBetweenTradesMs: number;  // e.g. 300_000 (5 mins)
+  // Risk & Multi-Pair Limits
+  maxDailyLossPercentDemo: number; // Default 3.0%
+  maxDailyLossPercentLive: number; // Default 1.5%
+  maxOrdersPerHour: number;        // Default 12
+  maxTotalOpenPositions: number;   // Default 4
+  maxOpenPositionsPerSector: number; // Default 2
+  correlationRiskLimit: number;    // Default 0.80
+  maxConsecutiveLosses: number;    // Default 3
+  cooldownHours: number;           // Default 4
+  requireManualResumeAfterCooldown: boolean; // Default true
+}
+
+export interface Position {
+  posId: string;
+  instId: string;
+  side: 'long' | 'short';
+  sz: number;
+  avgPx: number;
+  markPx: number;
+  upl: number;
+  uplRatio: number; // percentage e.g. 1.45 means +1.45%
+  stopLossPx: number;
+  takeProfitPx: number;
+  initialStopLossPx: number;
+  breakEvenActivated: boolean;
+  trailingActivated: boolean;
+  highestPx: number;
+  lowestPx: number;
+  openedAt: number;
+  mode: TradingMode;
+  sector: Sector;
+  strategyId: string;
+  clOrdId: string;
+  orphan?: boolean;
+}
+
+export interface OrderRecord {
+  ordId: string;
+  clOrdId: string;
+  instId: string;
+  side: 'buy' | 'sell';
+  posSide: 'long' | 'short';
+  ordType: 'market' | 'limit';
+  sz: number;
+  px: number;
+  stopLossPx?: number;
+  takeProfitPx?: number;
+  state: 'filled' | 'canceled' | 'rejected' | 'pending';
+  pnl?: number;
+  pnlPercent?: number;
+  fee?: number;
+  reason: string;
+  mode: TradingMode;
+  strategyId: string;
+  createdAt: number;
+}
+
+export interface LogEntry {
+  id: string;
+  ts: number;
+  level: 'INFO' | 'SIGNAL' | 'WARN' | 'ERROR' | 'RISK' | 'KILL';
+  component: string;
+  message: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface AuditEntry {
+  id: string;
+  userId: string;
+  userEmail: string;
+  ts: number;
+  action:
+    | 'LOGIN'
+    | 'LOGOUT'
+    | 'BOT_START'
+    | 'BOT_STOP'
+    | 'BOT_PAUSE'
+    | 'BOT_RESET_KILL'
+    | 'PANIC_BUTTON'
+    | 'MODE_SWITCH'
+    | 'CREDENTIALS_UPDATE'
+    | 'PROPOSAL_APPROVE'
+    | 'PROPOSAL_REJECT'
+    | 'WATCHLIST_UPDATE'
+    | 'STRATEGY_CONFIG_UPDATE'
+    | 'TELEGRAM_CONFIG_UPDATE'
+    | 'MANUAL_POSITION_CLOSE'
+    | 'SHUTDOWN'
+    | 'STARTUP_RECONCILIATION';
+  details: string;
+  mode: TradingMode;
+}
+
+export interface TelegramEventPreferences {
+  tradeOpen: boolean;
+  tradeClose: boolean;
+  killSwitch: boolean;
+  criticalError: boolean;
+  healthCheckFail: boolean;
+  dailySummary: boolean;
+  strategyRecommendation: boolean;
+  lifecycle: boolean; // startup / shutdown
+}
+
+export interface TelegramConfigView {
+  configured: boolean;
+  maskedToken: string;
+  chatId: string;
+  events: TelegramEventPreferences;
+}
+
+export interface OkxCredentialsInput {
+  mode: TradingMode;
+  apiKey: string;
+  secretKey: string;
+  passphrase: string;
+}
+
+export interface OkxCredentialsStatus {
+  demoConfigured: boolean;
+  demoMaskedKey: string;
+  liveConfigured: boolean;
+  liveMaskedKey: string;
+}
+
+export interface AccountBalance {
+  totalEqUsdt: number;
+  availEqUsdt: number;
+  frozenUsdt: number;
+  unrealizedPnlUsdt: number;
+  dailyRealizedPnlUsdt: number;
+  dailyRealizedPnlPercent: number;
+  initialDailyBalanceUsdt: number;
+  mode: TradingMode;
+  source: 'okx_api' | 'demo_simulator';
+  updatedAt: number;
+}
+
+export interface BacktestMetrics {
+  profitFactor: number;
+  maxDrawdownPercent: number;
+  sharpeRatio: number;
+  winratePercent: number;
+  totalTrades: number;
+  winningTrades: number;
+  losingTrades: number;
+  netPnlUsdt: number;
+  netPnlPercent: number;
+  startBalance: number;
+  endBalance: number;
+  regimeDetected: MarketRegime;
+}
+
+export interface BacktestTrade {
+  entryTs: number;
+  exitTs: number;
+  instId: string;
+  side: 'long' | 'short';
+  entryPx: number;
+  exitPx: number;
+  sz: number;
+  pnlUsdt: number;
+  pnlPercent: number;
+  exitReason: 'TP' | 'SL' | 'TRAILING_SL' | 'BREAK_EVEN' | 'OPPOSITE_SIGNAL' | 'END_OF_DATA';
+}
+
+export interface BacktestResult {
+  id: string;
+  instId: string;
+  timeframe: string;
+  strategyId: string;
+  candlesCount: number;
+  storageSource: 'upstash_cache' | 'object_storage_parquet_gz' | 'okx_rest';
+  metrics: BacktestMetrics;
+  equityCurve: Array<{ ts: number; equity: number; drawdownPercent: number }>;
+  trades: BacktestTrade[];
+  paramsUsed: Partial<StrategyConfig>;
+  executedAt: number;
+}
+
+export interface StrategyProposal {
+  id: string;
+  type: 'strategy_switch' | 'parameter_optimization' | 'walk_forward';
+  createdAt: number;
+  status: 'pending' | 'approved' | 'rejected';
+  instId: string;
+  timeframe: string;
+  regime: MarketRegime;
+  recommendedStrategyId?: 'ema_rsi' | 'bollinger_trend' | 'mean_reversion';
+  proposedParams?: Partial<StrategyConfig>;
+  metrics: {
+    profitFactor: number;
+    maxDrawdownPercent: number;
+    sharpeRatio: number;
+    winratePercent: number;
+    totalTrades: number;
+    netPnlPercent: number;
+    inSampleReturnPercent?: number;
+    outOfSampleReturnPercent?: number;
+    oosEfficiencyRatio?: number;
+    verdict?: 'PASA' | 'RECHAZADO';
+  };
+  reason: string;
+}
+
+export interface BotStatusSnapshot {
+  state: BotState;
+  mode: TradingMode;
+  killReason: string | null;
+  cooldownUntil: number | null;
+  consecutiveLosses: number;
+  consecutiveOrderErrors: number;
+  ordersLastHour: number;
+  lastTransitionTs: number;
+  lastActivationTs: number | null;
+  lastProcessedCandleTs: number | null;
+  wsConnected: boolean;
+  wsLastMessageTs: number | null;
+  wsDisconnectedSeconds: number;
+  activeInstId: string;
+  watchlist: string[];
+  activeRegime: MarketRegime;
+  portfolioRiskPercent: number;
+  correlationMatrix: Record<string, Record<string, number>>;
+}

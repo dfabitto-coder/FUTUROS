@@ -1,0 +1,131 @@
+import { StrategyConfig, StrategyProposal } from '../types/index.ts';
+import { runBacktestSimulation } from '../backtest/backtester.ts';
+import { detectMarketRegime } from './regimeDetector.ts';
+import { okxRest } from '../services/okxRest.ts';
+import { upstash } from '../services/upstashClient.ts';
+import { telegramNotifier } from '../services/telegramNotifier.ts';
+
+const STRATEGY_POOL: Array<{
+  id: 'ema_rsi' | 'bollinger_trend' | 'mean_reversion';
+  name: string;
+}> = [
+  { id: 'ema_rsi', name: 'EMA(20/50) Crossover + RSI(14)' },
+  { id: 'bollinger_trend', name: 'Bollinger Volatility Breakout' },
+  { id: 'mean_reversion', name: 'Bollinger + RSI Mean Reversion' },
+];
+
+export class StrategyMetaController {
+  /**
+   * Evaluates all strategies in the pool on historical candles of the active pair,
+   * computes Profit Factor, Max Drawdown, Sharpe Ratio, and Winrate,
+   * detects the current Market Regime with ADX & Bollinger Bandwidth,
+   * selects the strategy with the best Profit Factor in that regime,
+   * and saves a pending "Strategy Recommendation" in Upstash Redis.
+   * NEVER switches strategies automatically.
+   */
+  public async evaluateAndGenerateRecommendation(
+    userId: string,
+    instId: string,
+    baseConfig: StrategyConfig
+  ): Promise<{
+    regime: string;
+    rankings: Array<{
+      strategyId: 'ema_rsi' | 'bollinger_trend' | 'mean_reversion';
+      name: string;
+      profitFactor: number;
+      maxDrawdownPercent: number;
+      sharpeRatio: number;
+      winratePercent: number;
+      totalTrades: number;
+      netPnlPercent: number;
+    }>;
+    proposal: StrategyProposal;
+  }> {
+    const candles = await okxRest.getHistoryCandles(instId, baseConfig.executionTimeframe, 280);
+    const regimeAnalysis = detectMarketRegime(candles);
+
+    const rankings: Array<{
+      strategyId: 'ema_rsi' | 'bollinger_trend' | 'mean_reversion';
+      name: string;
+      profitFactor: number;
+      maxDrawdownPercent: number;
+      sharpeRatio: number;
+      winratePercent: number;
+      totalTrades: number;
+      netPnlPercent: number;
+    }> = [];
+
+    for (const strat of STRATEGY_POOL) {
+      const testConfig: StrategyConfig = {
+        ...baseConfig,
+        activeStrategyId: strat.id,
+        // Ensure enough trades in evaluation window
+        enableMultiTimeframeFilter: false,
+        enableAtrFilter: false,
+        minTimeBetweenTradesMs: 60_000,
+      };
+      const result = await runBacktestSimulation({
+        instId,
+        timeframe: baseConfig.executionTimeframe,
+        config: testConfig,
+        candlesOverride: candles,
+      });
+
+      rankings.push({
+        strategyId: strat.id,
+        name: strat.name,
+        profitFactor: result.metrics.profitFactor,
+        maxDrawdownPercent: result.metrics.maxDrawdownPercent,
+        sharpeRatio: result.metrics.sharpeRatio,
+        winratePercent: result.metrics.winratePercent,
+        totalTrades: result.metrics.totalTrades,
+        netPnlPercent: result.metrics.netPnlPercent,
+      });
+    }
+
+    // Sort by Profit Factor descending
+    rankings.sort((a, b) => b.profitFactor - a.profitFactor);
+    const winner = rankings[0];
+
+    const proposal: StrategyProposal = {
+      id: `META-${Date.now().toString(36).toUpperCase()}`,
+      type: 'strategy_switch',
+      createdAt: Date.now(),
+      status: 'pending',
+      instId,
+      timeframe: baseConfig.executionTimeframe,
+      regime: regimeAnalysis.regime,
+      recommendedStrategyId: winner.strategyId,
+      proposedParams: {
+        activeStrategyId: winner.strategyId,
+      },
+      metrics: {
+        profitFactor: winner.profitFactor,
+        maxDrawdownPercent: winner.maxDrawdownPercent,
+        sharpeRatio: winner.sharpeRatio,
+        winratePercent: winner.winratePercent,
+        totalTrades: winner.totalTrades,
+        netPnlPercent: winner.netPnlPercent,
+      },
+      reason: `${regimeAnalysis.description}. La estrategia "${winner.name}" obtuvo el mayor Profit Factor (${winner.profitFactor.toFixed(
+        2
+      )}) con Sharpe ${winner.sharpeRatio.toFixed(2)} y Winrate ${winner.winratePercent.toFixed(1)}%.`,
+    };
+
+    await upstash.addProposal(userId, proposal);
+    await telegramNotifier.notify(
+      userId,
+      'strategyRecommendation',
+      'Nueva Recomendación del Meta-Controlador',
+      `Par: ${instId}\nRégimen: ${regimeAnalysis.regime}\nEstrategia sugerida: ${winner.name}\nProfit Factor: ${winner.profitFactor.toFixed(2)} | Winrate: ${winner.winratePercent.toFixed(1)}%\nRequiere aprobación manual en el panel.`
+    );
+
+    return {
+      regime: regimeAnalysis.regime,
+      rankings,
+      proposal,
+    };
+  }
+}
+
+export const metaController = new StrategyMetaController();

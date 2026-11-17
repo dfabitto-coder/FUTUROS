@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="es" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BOT — OKX Quantitative Trading System</title>
+    <meta name="description" content="Deterministic algorithmic trading system connected to OKX (Demo & Live) with multi-strategy execution, risk guards, kill switches, offline backtesting, walk-forward optimization, Telegram alerts, and Upstash Redis persistence." />
+    <meta property="og:title" content="BOT — OKX Quantitative Trading System" />
+    <meta property="og:description" content="Deterministic algorithmic trading system connected to OKX (Demo & Live) with multi-strategy execution, risk guards, kill switches, offline backtesting, walk-forward optimization, Telegram alerts, and Upstash Redis persistence." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <script>
+      (function () {
+        function isExtensionError(msg, stack, filename) {
+          var combined = String(msg || '') + ' ' + String(stack || '') + ' ' + String(filename || '');
+          return (
+            combined.indexOf('MetaMask') !== -1 ||
+            combined.indexOf('chrome-extension://') !== -1 ||
+            combined.indexOf('moz-extension://') !== -1 ||
+            combined.indexOf('inpage.js') !== -1
+          );
+        }
+        window.addEventListener(
+          'error',
+          function (event) {
+            if (
+              isExtensionError(
+                event.message,
+                event.error && event.error.stack,
+                event.filename
+              )
+            ) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              return false;
+            }
+          },
+          true
+        );
+        window.addEventListener(
+          'unhandledrejection',
+          function (event) {
+            var reason = event.reason;
+            var msg = reason && (reason.message || String(reason));
+            var stack = reason && reason.stack;
+            if (isExtensionError(msg, stack, '')) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              return false;
+            }
+          },
+          true
+        );
+      })();
+    </script>
+  </head>
+  <body class="bg-[#0B0F17] text-slate-100 antialiased selection:bg-emerald-500/30 selection:text-emerald-200">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

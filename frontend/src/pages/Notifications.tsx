@@ -1,0 +1,225 @@
+import React, { useEffect, useState } from 'react';
+import { Bell, Send, ShieldCheck } from 'lucide-react';
+import { botApi } from '../api/client.ts';
+
+export const NotificationsPage: React.FC = () => {
+  const [botToken, setBotToken] = useState('');
+  const [chatId, setChatId] = useState('');
+  const [maskedToken, setMaskedToken] = useState('');
+  const [maskedChatId, setMaskedChatId] = useState('');
+  const [configured, setConfigured] = useState(false);
+
+  const [events, setEvents] = useState({
+    tradeOpen: true,
+    tradeClose: true,
+    killSwitch: true,
+    criticalError: true,
+    healthCheckFail: true,
+    dailySummary: true,
+    strategyRecommendation: true,
+    lifecycle: true,
+  });
+
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+
+  useEffect(() => {
+    void botApi.getTelegramConfig().then((res) => {
+      setConfigured(res.configured);
+      setMaskedToken(res.maskedToken);
+      setMaskedChatId(res.chatId);
+      setEvents(res.events);
+    });
+  }, []);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await botApi.saveTelegramConfig({
+        botToken: botToken.trim() || undefined,
+        chatId: chatId.trim() || undefined,
+        events,
+      });
+      setFeedback(res.message);
+      setBotToken('');
+      setChatId('');
+      const refreshed = await botApi.getTelegramConfig();
+      setConfigured(refreshed.configured);
+      setMaskedToken(refreshed.maskedToken);
+      setMaskedChatId(refreshed.chatId);
+    } catch (err) {
+      setFeedback(`Error: ${(err as Error).message}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTest = async () => {
+    setTesting(true);
+    setFeedback(null);
+    try {
+      const res = await botApi.testTelegram();
+      setFeedback(res.message);
+    } catch (err) {
+      setFeedback(`Error: ${(err as Error).message}`);
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const toggleEvent = (key: keyof typeof events) => {
+    setEvents((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const EVENT_LABELS: Array<{ key: keyof typeof events; title: string; desc: string }> = [
+    {
+      key: 'tradeOpen',
+      title: 'Apertura de Operación',
+      desc: 'Notifica cada orden LONG/SHORT ejecutada con precio de entrada, SL y TP.',
+    },
+    {
+      key: 'tradeClose',
+      title: 'Cierre de Operación',
+      desc: 'Notifica cierres por TP, SL, Trailing Stop, Break-Even, señal contraria o cierre manual.',
+    },
+    {
+      key: 'killSwitch',
+      title: 'Kill Switch Activado / Botón de Pánico',
+      desc: 'Alerta prioritaria si cualquiera de los 8 kill switches detiene el bot.',
+    },
+    {
+      key: 'criticalError',
+      title: 'Errores Críticos y Posiciones Huérfanas',
+      desc: 'Alerta ante errores consecutivos en OKX o detección de posiciones huérfanas al reconciliar.',
+    },
+    {
+      key: 'healthCheckFail',
+      title: 'Fallos de Health Check (503)',
+      desc: 'Alerta cuando WebSocket cae >60s o Upstash es inaccesible.',
+    },
+    {
+      key: 'dailySummary',
+      title: 'Resumen Diario de P&L',
+      desc: 'Reporte consolidado de P&L realizado, winrate y drawdown del día.',
+    },
+    {
+      key: 'strategyRecommendation',
+      title: 'Recomendación del Meta-Controlador',
+      desc: 'Aviso cuando el Meta-Controlador genera una nueva propuesta semanal o bajo demanda.',
+    },
+    {
+      key: 'lifecycle',
+      title: 'Arranque, Reconciliación y Graceful Shutdown',
+      desc: 'Notifica eventos de inicio del servidor y paradas ordenadas (SIGTERM/SIGINT).',
+    },
+  ];
+
+  return (
+    <div className="max-w-4xl space-y-6">
+      <form
+        onSubmit={handleSave}
+        className="rounded-lg border border-slate-800 bg-[#111827] p-6 space-y-6"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-4">
+          <div>
+            <h2 className="text-base font-semibold text-slate-100 flex items-center gap-2">
+              <Bell className="h-4 w-4 text-emerald-400" />
+              Notificaciones a Telegram (Cifrado AES-256-GCM en Upstash)
+            </h2>
+            <p className="text-xs text-slate-400">
+              Clave Redis: <code className="font-mono">telegram:&lt;userId&gt;</code> · Nunca se exponen tokens en texto plano al frontend.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={testing}
+              onClick={handleTest}
+              className="px-3.5 py-2 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 rounded transition-colors flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Send className="h-3.5 w-3.5" />
+              {testing ? 'Enviando...' : 'Probar Telegram'}
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded transition-colors whitespace-nowrap"
+            >
+              {saving ? 'Cifrando...' : 'Guardar Configuración'}
+            </button>
+          </div>
+        </div>
+
+        {feedback && (
+          <div className="rounded border border-emerald-500/40 bg-emerald-950/20 px-4 py-2.5 text-xs text-emerald-300 font-mono">
+            {feedback}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div>
+            <label className="block text-slate-300 font-medium mb-1">
+              Telegram Bot Token {configured && <span className="text-emerald-400 font-mono">({maskedToken})</span>}
+            </label>
+            <input
+              type="password"
+              value={botToken}
+              onChange={(e) => setBotToken(e.target.value)}
+              placeholder={configured ? 'Dejar vacío para conservar el token cifrado actual' : '123456789:ABCdefGHIjklMNOpqrSTUvwxYZ'}
+              className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100 focus:border-emerald-500 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-slate-300 font-medium mb-1">
+              Telegram Chat ID {configured && <span className="text-emerald-400 font-mono">({maskedChatId})</span>}
+            </label>
+            <input
+              type="text"
+              value={chatId}
+              onChange={(e) => setChatId(e.target.value)}
+              placeholder={configured ? 'Dejar vacío para conservar el Chat ID actual' : '-100192837465'}
+              className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100 focus:border-emerald-500 focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="pt-4 border-t border-slate-800">
+          <h3 className="text-sm font-semibold text-slate-100 mb-3">
+            Selector Granular de Eventos (On / Off)
+          </h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {EVENT_LABELS.map((item) => (
+              <label
+                key={item.key}
+                className="flex items-start justify-between gap-3 rounded border border-slate-800 bg-[#0B0F17] p-3.5 cursor-pointer hover:border-slate-700 transition-colors"
+              >
+                <div>
+                  <div className="text-xs font-semibold text-slate-200">{item.title}</div>
+                  <div className="mt-0.5 text-[11px] text-slate-400">{item.desc}</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={events[item.key]}
+                  onChange={() => toggleEvent(item.key)}
+                  className="mt-1 h-4 w-4 accent-emerald-500 shrink-0"
+                />
+              </label>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 text-xs text-slate-500 pt-2">
+          <ShieldCheck className="h-4 w-4 text-emerald-500 shrink-0" />
+          <span>
+            El backend envía POST a https://api.telegram.org/bot&lt;TOKEN&gt;/sendMessage únicamente para los eventos marcados como activos.
+          </span>
+        </div>
+      </form>
+    </div>
+  );
+};
