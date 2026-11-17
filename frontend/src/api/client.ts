@@ -363,6 +363,7 @@ export const botApi = {
   getTelegramConfig: () =>
     apiRequest<{
       configured: boolean;
+      tokenFormatValid?: boolean;
       maskedToken: string;
       chatId: string;
       events: {
@@ -394,9 +395,10 @@ export const botApi = {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
-  testTelegram: () =>
+  testTelegram: (payload?: { botToken?: string; chatId?: string }) =>
     apiRequest<{ ok: boolean; message: string }>('/api/notifications/test', {
       method: 'POST',
+      body: JSON.stringify(payload || {}),
     }),
 
   // Audit Log

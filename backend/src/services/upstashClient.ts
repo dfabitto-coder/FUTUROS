@@ -14,7 +14,14 @@ import {
   TradingMode,
 } from '../types/index.ts';
 import { DEFAULT_STRATEGY_CONFIG, DEFAULT_WATCHLIST } from '../config/strategy.config.ts';
-import { decryptSecret, encryptSecret, maskCredential } from '../utils/encryption.ts';
+import {
+  decryptSecret,
+  encryptSecret,
+  isValidTelegramTokenFormat,
+  maskCredential,
+  sanitizeTelegramChatId,
+  sanitizeTelegramToken,
+} from '../utils/encryption.ts';
 
 interface StoredValue {
   type: 'string' | 'hash' | 'list';
@@ -401,20 +408,33 @@ export class UpstashRedisService {
     chatId: string,
     events: TelegramEventPreferences
   ): Promise<void> {
-    const existing = await this.hgetall(`telegram:${userId}`);
-    const tokenToStore = botToken.trim()
-      ? encryptSecret(botToken.trim())
+    const existing =
+      (await this.hgetall(`telegram:${userId}`)) ||
+      (await this.hgetall('telegram:global')) ||
+      (await this.hgetall('telegram:usr_admin_default'));
+
+    const cleanedToken = sanitizeTelegramToken(botToken);
+    const cleanedChatId = sanitizeTelegramChatId(chatId);
+
+    const tokenToStore = cleanedToken
+      ? encryptSecret(cleanedToken)
       : existing?.botTokenEnc || '';
-    const chatToStore = chatId.trim()
-      ? encryptSecret(chatId.trim())
+    const chatToStore = cleanedChatId
+      ? encryptSecret(cleanedChatId)
       : existing?.chatIdEnc || '';
 
-    await this.hset(`telegram:${userId}`, {
+    const payload = {
       botTokenEnc: tokenToStore,
       chatIdEnc: chatToStore,
       events: JSON.stringify(events),
       updatedAt: String(Date.now()),
-    });
+    };
+
+    await this.hset(`telegram:${userId}`, payload);
+    await this.hset('telegram:global', payload);
+    if (userId !== 'usr_admin_default') {
+      await this.hset('telegram:usr_admin_default', payload);
+    }
   }
 
   public async getDecryptedTelegramConfig(userId: string): Promise<{
@@ -432,7 +452,19 @@ export class UpstashRedisService {
       strategyRecommendation: true,
       lifecycle: true,
     };
-    const hash = await this.hgetall(`telegram:${userId}`);
+
+    const userHash = await this.hgetall(`telegram:${userId}`);
+    const globalHash = await this.hgetall('telegram:global');
+    const adminHash = await this.hgetall('telegram:usr_admin_default');
+
+    const hash =
+      (userHash?.botTokenEnc ? userHash : null) ||
+      (globalHash?.botTokenEnc ? globalHash : null) ||
+      (adminHash?.botTokenEnc ? adminHash : null) ||
+      userHash ||
+      globalHash ||
+      adminHash;
+
     let events = defaultEvents;
     if (hash?.events) {
       try {
@@ -441,8 +473,23 @@ export class UpstashRedisService {
         events = defaultEvents;
       }
     }
-    const botToken = (hash?.botTokenEnc ? decryptSecret(hash.botTokenEnc) : '') || process.env.TELEGRAM_BOT_TOKEN || '';
-    const chatId = (hash?.chatIdEnc ? decryptSecret(hash.chatIdEnc) : '') || process.env.TELEGRAM_CHAT_ID || '';
+
+    const storedToken = sanitizeTelegramToken(
+      hash?.botTokenEnc ? decryptSecret(hash.botTokenEnc) : ''
+    );
+    const envToken = sanitizeTelegramToken(process.env.TELEGRAM_BOT_TOKEN || '');
+
+    let botToken = storedToken || envToken;
+    if (storedToken && !isValidTelegramTokenFormat(storedToken) && isValidTelegramTokenFormat(envToken)) {
+      botToken = envToken;
+    }
+
+    const storedChat = sanitizeTelegramChatId(
+      hash?.chatIdEnc ? decryptSecret(hash.chatIdEnc) : ''
+    );
+    const envChat = sanitizeTelegramChatId(process.env.TELEGRAM_CHAT_ID || '');
+    const chatId = storedChat || envChat;
+
     return { botToken, chatId, events };
   }
 

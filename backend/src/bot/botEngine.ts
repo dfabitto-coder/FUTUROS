@@ -932,6 +932,8 @@ export class BotEngine {
       };
     }
 
+    this.activeUserId = userId;
+    this.activeUserEmail = userEmail;
     this.config = await upstash.updateUserStrategyConfig(userId, profileDef.config);
     const msg = `⚙️ Perfil de riesgo cambiado a ${profileDef.label}`;
 
@@ -942,14 +944,14 @@ export class BotEngine {
       `${msg} (Riesgo: ${profileDef.config.riskPercent}%, Max Posiciones: ${profileDef.config.maxTotalOpenPositions}, SL: ${profileDef.config.stopLossPercent}%, TP: ${profileDef.config.takeProfitPercent}%)`
     );
     await this.log('INFO', 'RiskProfile', msg);
-    await telegramNotifier.notifyRiskProfileChange(userId, profileDef.label);
+    const tgRes = await telegramNotifier.notifyRiskProfileChange(userId, profileDef.label);
     this.broadcastSnapshot();
 
     return {
       ok: true,
       profile,
       config: this.config,
-      message: msg,
+      message: tgRes.sent ? `${msg} · Notificación enviada a Telegram` : msg,
     };
   }
 

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, Send, ShieldCheck } from 'lucide-react';
+import { Bell, Send, ShieldCheck, AlertTriangle } from 'lucide-react';
 import { botApi } from '../api/client.ts';
 
 export const NotificationsPage: React.FC = () => {
@@ -8,6 +8,7 @@ export const NotificationsPage: React.FC = () => {
   const [maskedToken, setMaskedToken] = useState('');
   const [maskedChatId, setMaskedChatId] = useState('');
   const [configured, setConfigured] = useState(false);
+  const [tokenFormatValid, setTokenFormatValid] = useState(true);
 
   const [events, setEvents] = useState({
     tradeOpen: true,
@@ -21,22 +22,28 @@ export const NotificationsPage: React.FC = () => {
   });
 
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [isErrorFeedback, setIsErrorFeedback] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
 
+  const loadConfig = async () => {
+    const res = await botApi.getTelegramConfig();
+    setConfigured(res.configured);
+    setTokenFormatValid(res.tokenFormatValid !== false);
+    setMaskedToken(res.maskedToken);
+    setMaskedChatId(res.chatId);
+    setEvents(res.events);
+  };
+
   useEffect(() => {
-    void botApi.getTelegramConfig().then((res) => {
-      setConfigured(res.configured);
-      setMaskedToken(res.maskedToken);
-      setMaskedChatId(res.chatId);
-      setEvents(res.events);
-    });
+    void loadConfig();
   }, []);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setFeedback(null);
+    setIsErrorFeedback(false);
     try {
       const res = await botApi.saveTelegramConfig({
         botToken: botToken.trim() || undefined,
@@ -46,11 +53,9 @@ export const NotificationsPage: React.FC = () => {
       setFeedback(res.message);
       setBotToken('');
       setChatId('');
-      const refreshed = await botApi.getTelegramConfig();
-      setConfigured(refreshed.configured);
-      setMaskedToken(refreshed.maskedToken);
-      setMaskedChatId(refreshed.chatId);
+      await loadConfig();
     } catch (err) {
+      setIsErrorFeedback(true);
       setFeedback(`Error: ${(err as Error).message}`);
     } finally {
       setSaving(false);
@@ -60,11 +65,22 @@ export const NotificationsPage: React.FC = () => {
   const handleTest = async () => {
     setTesting(true);
     setFeedback(null);
+    setIsErrorFeedback(false);
     try {
-      const res = await botApi.testTelegram();
+      const res = await botApi.testTelegram({
+        botToken: botToken.trim() || undefined,
+        chatId: chatId.trim() || undefined,
+      });
       setFeedback(res.message);
+      if (botToken.trim() || chatId.trim()) {
+        setBotToken('');
+        setChatId('');
+        await loadConfig();
+      }
     } catch (err) {
+      setIsErrorFeedback(true);
       setFeedback(`Error: ${(err as Error).message}`);
+      await loadConfig();
     } finally {
       setTesting(false);
     }
@@ -108,12 +124,12 @@ export const NotificationsPage: React.FC = () => {
     {
       key: 'strategyRecommendation',
       title: 'Recomendación del Meta-Controlador',
-      desc: 'Aviso cuando el Meta-Controlador genera una nueva propuesta semanal o bajo demanda.',
+      desc: 'Aviso cuando el Meta-Controlador cambia automáticamente de estrategia.',
     },
     {
       key: 'lifecycle',
-      title: 'Arranque, Reconciliación y Graceful Shutdown',
-      desc: 'Notifica eventos de inicio del servidor y paradas ordenadas (SIGTERM/SIGINT).',
+      title: 'Perfiles de Riesgo, Arranque y Parada',
+      desc: 'Notifica cambios de Perfil de Riesgo (Conservador/Normal/Arriesgado), inicio y apagado.',
     },
   ];
 
@@ -130,7 +146,7 @@ export const NotificationsPage: React.FC = () => {
               Notificaciones a Telegram (Cifrado AES-256-GCM en Upstash)
             </h2>
             <p className="text-xs text-slate-400">
-              Clave Redis: <code className="font-mono">telegram:&lt;userId&gt;</code> · Nunca se exponen tokens en texto plano al frontend.
+              Clave Redis: <code className="font-mono">telegram:global</code> · Sincronizado entre todos los entornos.
             </p>
           </div>
 
@@ -154,8 +170,27 @@ export const NotificationsPage: React.FC = () => {
           </div>
         </div>
 
+        {maskedToken && !tokenFormatValid && (
+          <div className="rounded border border-amber-500/50 bg-amber-950/30 px-4 py-3 text-xs text-amber-200 flex items-start gap-2.5">
+            <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <strong>Formato de Token Incompleto ({maskedToken}):</strong> Un Bot Token de{' '}
+              <code className="font-mono">@BotFather</code> siempre incluye el ID numérico seguido de{' '}
+              <code className="font-mono">:</code> y la clave secreta (ejemplo:{' '}
+              <code className="font-mono">7123456789:AAH...</code>). Pega el token completo abajo y pulsa{' '}
+              <strong>Guardar Configuración</strong> o <strong>Probar Telegram</strong>.
+            </div>
+          </div>
+        )}
+
         {feedback && (
-          <div className="rounded border border-emerald-500/40 bg-emerald-950/20 px-4 py-2.5 text-xs text-emerald-300 font-mono">
+          <div
+            className={`rounded border px-4 py-2.5 text-xs font-mono ${
+              isErrorFeedback
+                ? 'border-red-500/50 bg-red-950/30 text-red-300'
+                : 'border-emerald-500/40 bg-emerald-950/20 text-emerald-300'
+            }`}
+          >
             {feedback}
           </div>
         )}
@@ -163,26 +198,44 @@ export const NotificationsPage: React.FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
           <div>
             <label className="block text-slate-300 font-medium mb-1">
-              Telegram Bot Token {configured && <span className="text-emerald-400 font-mono">({maskedToken})</span>}
+              Telegram Bot Token{' '}
+              {maskedToken && (
+                <span
+                  className={`font-mono ${
+                    tokenFormatValid ? 'text-emerald-400' : 'text-amber-400'
+                  }`}
+                >
+                  ({maskedToken})
+                </span>
+              )}
             </label>
             <input
               type="password"
               value={botToken}
               onChange={(e) => setBotToken(e.target.value)}
-              placeholder={configured ? 'Dejar vacío para conservar el token cifrado actual' : '123456789:ABCdefGHIjklMNOpqrSTUvwxYZ'}
+              placeholder={
+                maskedToken
+                  ? 'Pega aquí un nuevo token completo (123456789:AAH...) para actualizarlo'
+                  : '123456789:ABCdefGHIjklMNOpqrSTUvwxYZ'
+              }
               className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100 focus:border-emerald-500 focus:outline-none"
             />
           </div>
 
           <div>
             <label className="block text-slate-300 font-medium mb-1">
-              Telegram Chat ID {configured && <span className="text-emerald-400 font-mono">({maskedChatId})</span>}
+              Telegram Chat ID{' '}
+              {maskedChatId && <span className="text-emerald-400 font-mono">({maskedChatId})</span>}
             </label>
             <input
               type="text"
               value={chatId}
               onChange={(e) => setChatId(e.target.value)}
-              placeholder={configured ? 'Dejar vacío para conservar el Chat ID actual' : '-100192837465'}
+              placeholder={
+                maskedChatId
+                  ? 'Dejar vacío para conservar el Chat ID actual'
+                  : 'Ej: 5768128940 o -100192837465'
+              }
               className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100 focus:border-emerald-500 focus:outline-none"
             />
           </div>
@@ -216,7 +269,8 @@ export const NotificationsPage: React.FC = () => {
         <div className="flex items-center gap-2 text-xs text-slate-500 pt-2">
           <ShieldCheck className="h-4 w-4 text-emerald-500 shrink-0" />
           <span>
-            El backend envía POST a https://api.telegram.org/bot&lt;TOKEN&gt;/sendMessage únicamente para los eventos marcados como activos.
+            El backend valida primero el token con <code className="font-mono">/getMe</code> y envía las alertas a{' '}
+            <code className="font-mono">https://api.telegram.org/bot&lt;TOKEN&gt;/sendMessage</code>.
           </span>
         </div>
       </form>
