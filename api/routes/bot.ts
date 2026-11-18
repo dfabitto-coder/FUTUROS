@@ -11,8 +11,8 @@ const controlLimiter = createRateLimiter(30, 60_000);
 
 botRouter.use(requireAuth);
 
-botRouter.get('/snapshot', async (_req: AuthenticatedRequest, res: Response) => {
-  const snapshot = await botEngine.getFullSnapshot();
+botRouter.get('/snapshot', async (req: AuthenticatedRequest, res: Response) => {
+  const snapshot = await botEngine.getFullSnapshot(req.user?.userId, req.user?.email);
   res.json(snapshot);
 });
 

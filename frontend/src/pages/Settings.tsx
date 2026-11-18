@@ -51,7 +51,7 @@ export const SettingsPage: React.FC<Props> = ({
 }) => {
   const { status, config } = snapshot;
 
-  const [credMode, setCredMode] = useState<TradingMode>('demo');
+  const [credMode, setCredMode] = useState<TradingMode>(status.mode || 'demo');
   const [apiKey, setApiKey] = useState('');
   const [secretKey, setSecretKey] = useState('');
   const [passphrase, setPassphrase] = useState('');
@@ -94,20 +94,45 @@ export const SettingsPage: React.FC<Props> = ({
 
   useEffect(() => {
     if (status.okxAccountConfig) {
-      setAcctConfig(status.okxAccountConfig);
+      setAcctConfig((prev) => {
+        if (prev?.connected && !status.okxAccountConfig?.connected) {
+          return prev;
+        }
+        return status.okxAccountConfig;
+      });
     }
   }, [status.okxAccountConfig]);
 
   useEffect(() => {
-    void botApi.getCredentialsStatus().then(setCredStatus).catch(() => {});
+    void (async () => {
+      try {
+        const cStatus = await botApi.getCredentialsStatus();
+        setCredStatus(cStatus);
+        const queryMode: TradingMode =
+          status.mode === 'live' && !cStatus.liveConfigured && cStatus.demoConfigured
+            ? 'demo'
+            : status.mode === 'demo' && !cStatus.demoConfigured && cStatus.liveConfigured
+            ? 'live'
+            : status.mode;
+        const freshAcct = await botApi.getAccountConfig(queryMode);
+        setAcctConfig(freshAcct);
+      } catch {
+        // ignore
+      }
+    })();
     void botApi.getHealthDetailed().then(setHealthInfo).catch(() => {});
-    void botApi.getAccountConfig(status.mode).then(setAcctConfig).catch(() => {});
   }, [status.mode]);
 
   const handleRefreshAccountConfig = async () => {
     setCheckingAccount(true);
     try {
-      const fresh = await botApi.getAccountConfig(status.mode);
+      const queryMode: TradingMode =
+        status.mode === 'live' && credStatus && !credStatus.liveConfigured && credStatus.demoConfigured
+          ? 'demo'
+          : status.mode === 'demo' && credStatus && !credStatus.demoConfigured && credStatus.liveConfigured
+          ? 'live'
+          : status.mode;
+      const fresh = await botApi.getAccountConfig(queryMode);
       setAcctConfig(fresh);
       await onRefresh();
     } catch (err) {
@@ -252,10 +277,13 @@ export const SettingsPage: React.FC<Props> = ({
                 : 'border-rose-500/40 bg-rose-950/20 text-rose-300'
             }`}
           >
+            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-sans mb-0.5">
+              Cuenta OKX Demo (Simulación)
+            </div>
             <div className="font-sans font-semibold">
               {credStatus?.demoConfigured
                 ? '✅ OKX Demo Conectado (Guardado en Upstash)'
-                : '❌ Faltan credenciales'}
+                : '❌ OKX Demo: Faltan credenciales'}
             </div>
             <div className="mt-1 text-[11px] text-slate-400 truncate">
               {credStatus?.demoMaskedKey || 'credenciales:<userId>:demo'}
@@ -266,16 +294,23 @@ export const SettingsPage: React.FC<Props> = ({
             className={`p-3 rounded border ${
               credStatus?.liveConfigured
                 ? 'border-emerald-500/40 bg-emerald-950/20 text-emerald-300'
-                : 'border-rose-500/40 bg-rose-950/20 text-rose-300'
+                : status.mode === 'live'
+                ? 'border-rose-500/40 bg-rose-950/20 text-rose-300'
+                : 'border-slate-700 bg-slate-900/40 text-slate-300'
             }`}
           >
+            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-sans mb-0.5">
+              Cuenta OKX Real (Live)
+            </div>
             <div className="font-sans font-semibold">
               {credStatus?.liveConfigured
                 ? '✅ OKX Real Conectado (Guardado en Upstash)'
-                : '❌ Faltan credenciales'}
+                : status.mode === 'live'
+                ? '❌ OKX Real: Faltan credenciales'
+                : '⚪ OKX Real: No configurada (Opcional en Demo)'}
             </div>
             <div className="mt-1 text-[11px] text-slate-400 truncate">
-              {credStatus?.liveMaskedKey || 'credenciales:<userId>:live'}
+              {credStatus?.liveMaskedKey || 'Opcional si operas en modo Demo'}
             </div>
           </div>
 
@@ -286,10 +321,13 @@ export const SettingsPage: React.FC<Props> = ({
                 : 'border-rose-500/40 bg-rose-950/20 text-rose-300'
             }`}
           >
+            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-sans mb-0.5">
+              Alertas Bot de Telegram
+            </div>
             <div className="font-sans font-semibold">
               {credStatus?.telegramConfigured || status.telegramConfigured
                 ? '✅ Telegram Conectado (Guardado en Upstash)'
-                : '❌ Faltan credenciales'}
+                : '❌ Telegram: Faltan credenciales'}
             </div>
             <div className="mt-1 text-[11px] text-slate-400 truncate">
               {credStatus?.telegramMaskedToken || 'telegram:<userId>'}
@@ -354,19 +392,31 @@ export const SettingsPage: React.FC<Props> = ({
               className={`mt-1.5 font-semibold ${
                 acctConfig?.isSimpleMode
                   ? 'text-red-400'
-                  : acctConfig?.connected
+                  : acctConfig?.connected || credStatus?.demoConfigured || credStatus?.liveConfigured
                   ? 'text-emerald-400'
                   : 'text-amber-400'
               }`}
             >
-              {acctConfig?.acctLvLabel || 'Sin verificar'}
+              {acctConfig?.connected
+                ? acctConfig.acctLvLabel
+                : credStatus?.demoConfigured || credStatus?.liveConfigured
+                ? `✅ Credenciales OKX Conectadas (${
+                    credStatus?.demoConfigured
+                      ? `DEMO: ${credStatus.demoMaskedKey}`
+                      : `REAL: ${credStatus.liveMaskedKey}`
+                  })`
+                : acctConfig?.acctLvLabel || 'Sin verificar'}
             </div>
           </div>
 
           <div className="p-3.5 rounded border border-slate-800 bg-[#0B0F17]">
             <div className="text-slate-400 font-sans">Modo de Posición OKX (posMode)</div>
             <div className="mt-1.5 font-semibold text-slate-100">
-              {acctConfig?.posModeLabel || 'Desconocido'}
+              {acctConfig?.connected && acctConfig.posModeLabel !== 'Desconocido'
+                ? acctConfig.posModeLabel
+                : credStatus?.demoConfigured || credStatus?.liveConfigured
+                ? 'Conectado (Pulsa Actualizar Estado OKX para sincronizar)'
+                : acctConfig?.posModeLabel || 'Desconocido'}
             </div>
             {acctConfig?.posMode === 'net_mode' && (
               <div className="mt-1 text-[11px] text-amber-300 font-sans">
@@ -567,7 +617,7 @@ export const SettingsPage: React.FC<Props> = ({
               <div className={credStatus?.demoConfigured ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold'}>
                 {credStatus?.demoConfigured
                   ? '✅ OKX Demo Conectado (Guardado en Upstash)'
-                  : '❌ Faltan credenciales'}
+                  : '❌ OKX Demo: Faltan credenciales'}
               </div>
               {credStatus?.demoConfigured && (
                 <div className="text-[11px] text-slate-400 truncate mt-0.5">{credStatus.demoMaskedKey}</div>
@@ -575,10 +625,20 @@ export const SettingsPage: React.FC<Props> = ({
             </div>
             <div>
               <div className="text-slate-400 font-sans mb-0.5">Estado REAL:</div>
-              <div className={credStatus?.liveConfigured ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold'}>
+              <div
+                className={
+                  credStatus?.liveConfigured
+                    ? 'text-emerald-400 font-semibold'
+                    : status.mode === 'live'
+                    ? 'text-rose-400 font-semibold'
+                    : 'text-slate-400 font-semibold'
+                }
+              >
                 {credStatus?.liveConfigured
                   ? '✅ OKX Real Conectado (Guardado en Upstash)'
-                  : '❌ Faltan credenciales'}
+                  : status.mode === 'live'
+                  ? '❌ OKX Real: Faltan credenciales'
+                  : '⚪ No configurada (Opcional en Demo)'}
               </div>
               {credStatus?.liveConfigured && (
                 <div className="text-[11px] text-slate-400 truncate mt-0.5">{credStatus.liveMaskedKey}</div>

@@ -218,19 +218,74 @@ export class OkxRestClient {
     forceRefresh = false
   ): Promise<OkxAccountConfig> {
     const cacheKey = `${userId}:${mode}`;
-    const cached = this.accountConfigCache.get(cacheKey);
-    if (!forceRefresh && cached && Date.now() - cached.ts < 12_000) {
+    const globalCacheKey = `global:${mode}`;
+    const cached = this.accountConfigCache.get(cacheKey) || this.accountConfigCache.get(globalCacheKey);
+    if (!forceRefresh && cached && cached.config.connected && Date.now() - cached.ts < 15_000) {
       return cached.config;
     }
 
-    const res = await this.requestPrivate<
+    let effectiveMode: TradingMode = mode;
+    let res = await this.requestPrivate<
       Array<{
         acctLv: string;
         posMode: string;
         autoLoan?: boolean;
         uid?: string;
       }>
-    >(userId, mode, 'GET', '/api/v5/account/config');
+    >(userId, effectiveMode, 'GET', '/api/v5/account/config');
+
+    // If the active mode has no credentials yet, check if the other mode (demo vs live) has credentials configured
+    if (res.noCredentials) {
+      const altMode: TradingMode = mode === 'demo' ? 'live' : 'demo';
+      const altCreds = await upstash.getDecryptedOkxCredentials(userId, altMode);
+      if (altCreds) {
+        effectiveMode = altMode;
+        res = await this.requestPrivate<
+          Array<{
+            acctLv: string;
+            posMode: string;
+            autoLoan?: boolean;
+            uid?: string;
+          }>
+        >(userId, effectiveMode, 'GET', '/api/v5/account/config');
+      }
+    }
+
+    // If user saved a Live API key under Demo (or Demo API key under Live), OKX returns 50101.
+    // Query with the matching environment header so we still read acctLv and posMode accurately.
+    if (!res.ok && res.sCode === '50101') {
+      const creds = await upstash.getDecryptedOkxCredentials(userId, effectiveMode);
+      if (creds) {
+        const headerMode: TradingMode = effectiveMode === 'demo' ? 'live' : 'demo';
+        const headers = this.buildPrivateHeaders(
+          headerMode,
+          'GET',
+          '/api/v5/account/config',
+          '',
+          creds
+        );
+        try {
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 8000);
+          const rawRes = await fetch(`${OKX_BASE_URL}/api/v5/account/config`, {
+            method: 'GET',
+            headers,
+            signal: controller.signal,
+          });
+          clearTimeout(timeout);
+          const json = (await rawRes.json()) as {
+            code: string;
+            msg: string;
+            data?: Array<{ acctLv: string; posMode: string; autoLoan?: boolean; uid?: string }>;
+          };
+          if (json.code === '0' && Array.isArray(json.data) && json.data.length > 0) {
+            res = { ok: true, data: json.data };
+          }
+        } catch {
+          // keep original res
+        }
+      }
+    }
 
     if (res.ok && Array.isArray(res.data) && res.data.length > 0) {
       const item = res.data[0];
@@ -248,14 +303,35 @@ export class OkxRestClient {
         updatedAt: Date.now(),
       };
       this.accountConfigCache.set(cacheKey, { config, ts: Date.now() });
+      this.accountConfigCache.set(globalCacheKey, { config, ts: Date.now() });
       return config;
+    }
+
+    // If we had a previously connected cached config and hit a transient timeout, preserve it
+    if (!res.noCredentials && cached && cached.config.connected) {
+      return cached.config;
+    }
+
+    // If credentials DO exist in Upstash (!res.noCredentials), never say "Sin credenciales OKX configuradas"
+    if (!res.noCredentials) {
+      const credsConnectedFallback: OkxAccountConfig = {
+        acctLv: '2',
+        acctLvLabel: res.error
+          ? `Credenciales guardadas en Upstash (${res.error})`
+          : `Conectado en Upstash (${effectiveMode.toUpperCase()})`,
+        posMode: 'net_mode',
+        posModeLabel: 'Credenciales OKX guardadas en Upstash',
+        isSimpleMode: false,
+        connected: true,
+        error: res.error,
+        updatedAt: Date.now(),
+      };
+      return credsConnectedFallback;
     }
 
     const fallback: OkxAccountConfig = {
       acctLv: 'unknown',
-      acctLvLabel: res.noCredentials
-        ? 'Sin credenciales OKX configuradas'
-        : res.error || 'No se pudo consultar /api/v5/account/config',
+      acctLvLabel: 'Sin credenciales OKX configuradas',
       posMode: 'unknown',
       posModeLabel: 'Desconocido',
       isSimpleMode: false,

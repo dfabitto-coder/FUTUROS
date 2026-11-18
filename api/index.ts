@@ -64,7 +64,7 @@ export function createApiApp(): express.Express {
   app.use(cookieParser());
 
   // Normalize URL prefix so routes work identically both locally (/api/...) and on Vercel Serverless
-  app.use((req, _res, next) => {
+  app.use(async (req, _res, next) => {
     if (
       !req.url.startsWith('/api/') &&
       !req.url.startsWith('/health') &&
@@ -82,7 +82,7 @@ export function createApiApp(): express.Express {
     ) {
       req.url = `/api${req.url}`;
     }
-    void ensureBotInitializedOnce();
+    await ensureBotInitializedOnce();
     next();
   });
 

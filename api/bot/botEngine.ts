@@ -1274,10 +1274,18 @@ export class BotEngine {
     return this.lastProcessedCandleTs;
   }
 
-  public async getStatusSnapshot(): Promise<BotStatusSnapshot> {
+  public async getStatusSnapshot(
+    preloadedBalance?: AccountBalance,
+    userId?: string
+  ): Promise<BotStatusSnapshot> {
+    if (userId) {
+      this.activeUserId = userId;
+    }
     const openPositions = positionManager.getOpenPositions();
     const [balance, telegramConfigured, okxAccountConfig] = await Promise.all([
-      okxRest.getAccountBalance(this.activeUserId, this.mode, openPositions),
+      preloadedBalance
+        ? Promise.resolve(preloadedBalance)
+        : okxRest.getAccountBalance(this.activeUserId, this.mode, openPositions),
       telegramNotifier.isConfigured(this.activeUserId),
       okxRest.getAccountConfig(this.activeUserId, this.mode),
     ]);
@@ -1320,11 +1328,38 @@ export class BotEngine {
     };
   }
 
-  public async getFullSnapshot() {
+  public async getFullSnapshot(userId?: string, userEmail?: string) {
+    if (userId) {
+      this.activeUserId = userId;
+    }
+    if (userEmail) {
+      this.activeUserEmail = userEmail;
+    }
+
+    // Rehydrate saved bot state & user preferences from Upstash so Vercel Serverless instances stay in sync
+    const [savedState, savedUser] = await Promise.all([
+      upstash.getBotState(),
+      upstash.getUserById(this.activeUserId),
+    ]);
+    if (savedState) {
+      this.mode = savedState.mode || this.mode || 'demo';
+      this.state = savedState.state || this.state;
+      this.killReason = savedState.killReason;
+      this.cooldownUntil = savedState.cooldownUntil;
+      this.consecutiveLosses = savedState.consecutiveLosses || 0;
+      this.activeInstId = savedState.activeInstId || this.activeInstId;
+      if (savedState.openPositions && positionManager.getOpenPositions().length === 0) {
+        positionManager.setInitialPositions(savedState.openPositions);
+      }
+    }
+    if (savedUser?.preferences) {
+      this.config = { ...DEFAULT_STRATEGY_CONFIG, ...savedUser.preferences };
+    }
+
     const openPositions = positionManager.getOpenPositions();
-    const [status, balance, recentLogs, recentOrders, dailyStats] = await Promise.all([
-      this.getStatusSnapshot(),
-      okxRest.getAccountBalance(this.activeUserId, this.mode, openPositions),
+    const balance = await okxRest.getAccountBalance(this.activeUserId, this.mode, openPositions);
+    const [status, recentLogs, recentOrders, dailyStats] = await Promise.all([
+      this.getStatusSnapshot(balance, this.activeUserId),
       upstash.getRecentLogs(60),
       upstash.getRecentOrders(60),
       upstash.getDailyStats(),
