@@ -4,6 +4,7 @@ import {
   FullBotSnapshot,
   LogEntry,
   MarketRegime,
+  OkxAccountConfig,
   OrderRecord,
   Position,
   RiskProfile,
@@ -71,6 +72,15 @@ export const botApi = {
 
   // Bot Control & Snapshot
   getSnapshot: () => apiRequest<FullBotSnapshot>('/api/bot/snapshot'),
+  syncPositions: () =>
+    apiRequest<{ ok: boolean; message: string; openPositions: Position[] }>(
+      '/api/bot/sync-positions',
+      { method: 'POST' }
+    ),
+  getAccountConfig: (mode?: TradingMode) =>
+    apiRequest<OkxAccountConfig>(
+      `/api/bot/account-config${mode ? `?mode=${encodeURIComponent(mode)}` : ''}`
+    ),
   getChart: (instId: string) =>
     apiRequest<{
       instId: string;

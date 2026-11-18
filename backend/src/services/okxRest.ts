@@ -2,6 +2,8 @@ import {
   AccountBalance,
   Candle,
   InstrumentInfo,
+  MarginMode,
+  OkxAccountConfig,
   OrderRecord,
   Position,
   TradingMode,
@@ -77,10 +79,23 @@ function generateDeterministicCandles(instId: string, bar: string, limit: number
   return candles;
 }
 
+const ACCT_LV_LABELS: Record<string, string> = {
+  '1': 'Modo Simple (Spot — No permite futuros/SWAP)',
+  '2': 'Margen de una sola moneda (Single-Currency Margin)',
+  '3': 'Margen multi-moneda (Multi-Currency Margin)',
+  '4': 'Margen de cartera (Portfolio Margin)',
+};
+
+const POS_MODE_LABELS: Record<string, string> = {
+  long_short_mode: 'Modo Long/Short (Cobertura)',
+  net_mode: 'Modo de posición Neto (Unidireccional)',
+};
+
 export class OkxRestClient {
   private demoSimBalanceUsdt = 10000;
   private demoSimInitialBalanceUsdt = 10000;
-  private demoSimOrderMap: Map<string, OrderRecord> = new Map();
+  private confirmedOrderCache: Map<string, OrderRecord> = new Map();
+  private accountConfigCache: Map<string, { config: OkxAccountConfig; ts: number }> = new Map();
 
   /**
    * Builds HTTP headers for OKX v5 private endpoints.
@@ -125,17 +140,15 @@ export class OkxRestClient {
     error?: string;
     sCode?: string;
     sMsg?: string;
-    simulatedFallback?: boolean;
+    noCredentials?: boolean;
   }> {
     const creds = await upstash.getDecryptedOkxCredentials(userId, mode);
     if (!creds) {
-      if (mode === 'live') {
-        return {
-          ok: false,
-          error: 'No hay credenciales de OKX REAL configuradas para este usuario.',
-        };
-      }
-      return { ok: false, simulatedFallback: true, error: 'Using local OKX Demo simulator' };
+      return {
+        ok: false,
+        noCredentials: true,
+        error: `No hay credenciales API de OKX (${mode.toUpperCase()}) configuradas. Añádelas en la pestaña Ajustes.`,
+      };
     }
 
     const bodyStr = bodyObj ? JSON.stringify(bodyObj) : '';
@@ -143,7 +156,7 @@ export class OkxRestClient {
 
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8000);
+      const timeout = setTimeout(() => controller.abort(), 9000);
       const res = await fetch(`${OKX_BASE_URL}${requestPath}`, {
         method,
         headers,
@@ -159,20 +172,94 @@ export class OkxRestClient {
       };
       if (json.code !== '0') {
         const firstItem = Array.isArray(json.data) ? json.data[0] : undefined;
-        const sCode = firstItem?.sCode || json.code;
-        const sMsg = firstItem?.sMsg || json.msg;
+        const sCode = firstItem?.sCode && firstItem.sCode !== '0' ? firstItem.sCode : json.code;
+        const sMsg = firstItem?.sMsg || json.msg || 'Error rechazado por OKX';
         return {
           ok: false,
           sCode,
           sMsg,
           data: json.data,
-          error: `OKX API (${sCode}): ${sMsg}`,
+          error: `Error ${sCode}: ${sMsg}`,
         };
+      }
+      // Also check if json.code === '0' but data[0].sCode !== '0'
+      if (Array.isArray(json.data) && json.data.length > 0) {
+        const firstItem = json.data[0] as { sCode?: string; sMsg?: string };
+        if (firstItem && typeof firstItem.sCode === 'string' && firstItem.sCode !== '0') {
+          const sCode = firstItem.sCode;
+          const sMsg = firstItem.sMsg || json.msg || 'Orden rechazada por OKX';
+          return {
+            ok: false,
+            sCode,
+            sMsg,
+            data: json.data,
+            error: `Error ${sCode}: ${sMsg}`,
+          };
+        }
       }
       return { ok: true, data: json.data as T };
     } catch (err) {
-      return { ok: false, error: (err as Error).message };
+      return { ok: false, error: `Error de red conectando con OKX: ${(err as Error).message}` };
     }
+  }
+
+  /**
+   * 0. GET /api/v5/account/config
+   * Queries current OKX account mode (acctLv: 1=Simple, 2=Single-Currency Margin, 3=Multi-Currency, 4=Portfolio)
+   * and position mode (long_short_mode vs net_mode).
+   */
+  public async getAccountConfig(
+    userId: string,
+    mode: TradingMode,
+    forceRefresh = false
+  ): Promise<OkxAccountConfig> {
+    const cacheKey = `${userId}:${mode}`;
+    const cached = this.accountConfigCache.get(cacheKey);
+    if (!forceRefresh && cached && Date.now() - cached.ts < 12_000) {
+      return cached.config;
+    }
+
+    const res = await this.requestPrivate<
+      Array<{
+        acctLv: string;
+        posMode: string;
+        autoLoan?: boolean;
+        uid?: string;
+      }>
+    >(userId, mode, 'GET', '/api/v5/account/config');
+
+    if (res.ok && Array.isArray(res.data) && res.data.length > 0) {
+      const item = res.data[0];
+      const acctLv = (item.acctLv || '2') as OkxAccountConfig['acctLv'];
+      const posMode = (item.posMode === 'long_short_mode' ? 'long_short_mode' : 'net_mode') as
+        | 'long_short_mode'
+        | 'net_mode';
+      const config: OkxAccountConfig = {
+        acctLv,
+        acctLvLabel: ACCT_LV_LABELS[acctLv] || `Nivel de cuenta ${acctLv}`,
+        posMode,
+        posModeLabel: POS_MODE_LABELS[posMode] || posMode,
+        isSimpleMode: acctLv === '1',
+        connected: true,
+        updatedAt: Date.now(),
+      };
+      this.accountConfigCache.set(cacheKey, { config, ts: Date.now() });
+      return config;
+    }
+
+    const fallback: OkxAccountConfig = {
+      acctLv: 'unknown',
+      acctLvLabel: res.noCredentials
+        ? 'Sin credenciales OKX configuradas'
+        : res.error || 'No se pudo consultar /api/v5/account/config',
+      posMode: 'unknown',
+      posModeLabel: 'Desconocido',
+      isSimpleMode: false,
+      connected: false,
+      error: res.error,
+      updatedAt: Date.now(),
+    };
+    return fallback;
   }
 
   // 1. GET /api/v5/account/balance
@@ -208,29 +295,6 @@ export class OkxRestClient {
         usdtDetail?.availEq || usdtDetail?.availBal || usdtDetail?.cashBal || rawTotalEq || 0
       );
 
-      // If in DEMO mode and the user's OKX Demo account has 0 USDT allocated yet,
-      // provide 10,000 USDT demo equity so Demo trading works out-of-the-box.
-      if (mode === 'demo' && rawTotalEq <= 0 && rawAvailEq <= 0) {
-        const unrealizedPnlUsdt = openPositions.reduce((sum, p) => sum + p.upl, 0);
-        const frozenUsdt = openPositions.reduce((sum, p) => sum + (p.sz * p.avgPx) / 5, 0);
-        const totalEqUsdt = this.demoSimBalanceUsdt + dailyStats.pnlUsdt + unrealizedPnlUsdt;
-        const availEqUsdt = Math.max(0, totalEqUsdt - frozenUsdt);
-        return {
-          totalEqUsdt: Number(totalEqUsdt.toFixed(2)),
-          availEqUsdt: Number(availEqUsdt.toFixed(2)),
-          frozenUsdt: Number(frozenUsdt.toFixed(2)),
-          unrealizedPnlUsdt: Number(unrealizedPnlUsdt.toFixed(2)),
-          dailyRealizedPnlUsdt: Number(dailyStats.pnlUsdt.toFixed(2)),
-          dailyRealizedPnlPercent: Number(
-            ((dailyStats.pnlUsdt / this.demoSimInitialBalanceUsdt) * 100).toFixed(2)
-          ),
-          initialDailyBalanceUsdt: this.demoSimInitialBalanceUsdt,
-          mode,
-          source: 'okx_api',
-          updatedAt: Date.now(),
-        };
-      }
-
       const frozenUsdt = Number(usdtDetail?.frozenBal || 0);
       const unrealizedPnlUsdt = Number(usdtDetail?.upl || 0);
       const initialDaily = dailyStats.startingBalanceUsdt || rawTotalEq || 10000;
@@ -251,7 +315,7 @@ export class OkxRestClient {
       };
     }
 
-    // Demo simulator calculation when personal OKX keys aren't provided yet
+    // Fallback display when OKX keys are not configured yet
     const unrealizedPnlUsdt = openPositions.reduce((sum, p) => sum + p.upl, 0);
     const frozenUsdt = openPositions.reduce((sum, p) => sum + (p.sz * p.avgPx) / 5, 0);
     const totalEqUsdt = this.demoSimBalanceUsdt + dailyStats.pnlUsdt + unrealizedPnlUsdt;
@@ -273,48 +337,79 @@ export class OkxRestClient {
     };
   }
 
-  // 2. GET /api/v5/account/positions (used on startup state reconciliation)
+  // 2. GET /api/v5/account/positions (real synchronization & reconciliation with OKX)
   public async getOpenPositionsFromExchange(
     userId: string,
     mode: TradingMode
   ): Promise<{
     fromExchange: boolean;
+    error?: string;
     positions: Array<{
+      posId: string;
       instId: string;
       posSide: 'long' | 'short';
+      mgnMode: MarginMode;
       pos: number;
       avgPx: number;
       markPx: number;
       upl: number;
+      uplRatio: number;
+      cTime: number;
     }>;
   }> {
     const res = await this.requestPrivate<
       Array<{
+        posId: string;
         instId: string;
         posSide: string;
+        mgnMode?: string;
         pos: string;
         avgPx: string;
         markPx: string;
         upl: string;
+        uplRatio?: string;
+        cTime?: string;
       }>
     >(userId, mode, 'GET', '/api/v5/account/positions');
 
     if (res.ok && Array.isArray(res.data)) {
       const active = res.data
         .filter((p) => Math.abs(Number(p.pos)) > 0)
-        .map((p) => ({
-          instId: p.instId,
-          posSide: (p.posSide === 'short' || Number(p.pos) < 0 ? 'short' : 'long') as
-            | 'long'
-            | 'short',
-          pos: Math.abs(Number(p.pos)),
-          avgPx: Number(p.avgPx || 0),
-          markPx: Number(p.markPx || p.avgPx || 0),
-          upl: Number(p.upl || 0),
-        }));
+        .map((p) => {
+          const rawPos = Number(p.pos);
+          const avgPx = Number(p.avgPx || 0);
+          const markPx = Number(p.markPx || p.avgPx || 0);
+          const posSide: 'long' | 'short' =
+            p.posSide === 'short' || (p.posSide === 'net' && rawPos < 0) || rawPos < 0
+              ? 'short'
+              : 'long';
+          const upl = Number(p.upl || 0);
+          const uplRatio = p.uplRatio
+            ? Number((Number(p.uplRatio) * 100).toFixed(2))
+            : avgPx > 0
+            ? Number(
+                (
+                  ((posSide === 'long' ? markPx - avgPx : avgPx - markPx) / avgPx) *
+                  100
+                ).toFixed(2)
+              )
+            : 0;
+          return {
+            posId: p.posId || `OKX-${p.instId}-${posSide}`,
+            instId: p.instId,
+            posSide,
+            mgnMode: (p.mgnMode === 'isolated' ? 'isolated' : 'cross') as MarginMode,
+            pos: Math.abs(rawPos),
+            avgPx,
+            markPx,
+            upl,
+            uplRatio,
+            cTime: Number(p.cTime || Date.now()),
+          };
+        });
       return { fromExchange: true, positions: active };
     }
-    return { fromExchange: false, positions: [] };
+    return { fromExchange: false, error: res.error, positions: [] };
   }
 
   // 3. GET /api/v5/market/candles
@@ -401,7 +496,7 @@ export class OkxRestClient {
     return generateDeterministicCandles(instId, bar, totalCandles);
   }
 
-  // 5. GET /api/v5/public/instruments
+  // 5. GET /api/v5/public/instruments?instType=SWAP&instId=...
   public async getInstrumentInfo(instId: string): Promise<InstrumentInfo> {
     try {
       const instType = instId.endsWith('-SWAP') ? 'SWAP' : 'SPOT';
@@ -454,6 +549,18 @@ export class OkxRestClient {
     );
   }
 
+  /**
+   * Rounds a contract quantity `sz` to an exact valid multiple of `lotSz` (>= `minSz`).
+   */
+  public roundSizeToLotSz(rawSz: number, inst: InstrumentInfo): number {
+    const lotSz = inst.lotSz > 0 ? inst.lotSz : 0.01;
+    const minSz = inst.minSz > 0 ? inst.minSz : lotSz;
+    const lotDecimals = Math.max(0, Math.round(-Math.log10(lotSz)));
+    const steps = Math.max(1, Math.floor((rawSz + 1e-9) / lotSz));
+    const rounded = Number((steps * lotSz).toFixed(lotDecimals));
+    return Math.max(minSz, rounded);
+  }
+
   // 6. GET /api/v5/public/funding-rate
   public async getFundingRate(
     instId: string
@@ -493,38 +600,88 @@ export class OkxRestClient {
     return { instId, fundingRate: 0.0001, nextFundingRate: 0.0001, ts: Date.now() };
   }
 
-  // Idempotency helper: GET /api/v5/trade/order?instId=...&clOrdId=...
+  // Idempotency & Order State Verification helper: GET /api/v5/trade/order?instId=...&ordId=... or clOrdId=...
+  public async getOrderDetailsFromExchange(params: {
+    userId: string;
+    mode: TradingMode;
+    instId: string;
+    ordId?: string;
+    clOrdId?: string;
+  }): Promise<{
+    found: boolean;
+    ordId?: string;
+    state?: string;
+    avgPx?: number;
+    accFillSz?: number;
+    fee?: number;
+    pnl?: number;
+    error?: string;
+  }> {
+    const query = params.ordId
+      ? `instId=${encodeURIComponent(params.instId)}&ordId=${encodeURIComponent(params.ordId)}`
+      : `instId=${encodeURIComponent(params.instId)}&clOrdId=${encodeURIComponent(
+          params.clOrdId || ''
+        )}`;
+    const path = `/api/v5/trade/order?${query}`;
+    const res = await this.requestPrivate<
+      Array<{
+        ordId: string;
+        clOrdId: string;
+        state: string;
+        avgPx: string;
+        accFillSz: string;
+        fee: string;
+        pnl: string;
+      }>
+    >(params.userId, params.mode, 'GET', path);
+
+    if (res.ok && Array.isArray(res.data) && res.data.length > 0) {
+      const d = res.data[0];
+      return {
+        found: true,
+        ordId: d.ordId,
+        state: d.state,
+        avgPx: Number(d.avgPx || 0),
+        accFillSz: Number(d.accFillSz || 0),
+        fee: Number(d.fee || 0),
+        pnl: Number(d.pnl || 0),
+      };
+    }
+    return { found: false, error: res.error };
+  }
+
   public async checkOrderExistsByClOrdId(
     userId: string,
     mode: TradingMode,
     instId: string,
     clOrdId: string
-  ): Promise<{ exists: boolean; ordId?: string }> {
-    const localExisting = this.demoSimOrderMap.get(clOrdId);
-    if (localExisting) {
-      return { exists: true, ordId: localExisting.ordId };
+  ): Promise<{ exists: boolean; ordId?: string; state?: string }> {
+    const localExisting = this.confirmedOrderCache.get(clOrdId);
+    if (localExisting && localExisting.state === 'filled') {
+      return { exists: true, ordId: localExisting.ordId, state: localExisting.state };
     }
 
-    const path = `/api/v5/trade/order?instId=${encodeURIComponent(
-      instId
-    )}&clOrdId=${encodeURIComponent(clOrdId)}`;
-    const res = await this.requestPrivate<Array<{ ordId: string; clOrdId: string; state: string }>>(
+    const details = await this.getOrderDetailsFromExchange({
       userId,
       mode,
-      'GET',
-      path
-    );
-    if (res.ok && res.data && res.data.length > 0) {
-      return { exists: true, ordId: res.data[0].ordId };
+      instId,
+      clOrdId,
+    });
+    if (details.found && details.state === 'filled') {
+      return { exists: true, ordId: details.ordId, state: details.state };
     }
     return { exists: false };
   }
 
   /**
    * 7. POST /api/v5/trade/order
-   * Normalizes contract `sz` (lotSz/minSz) and `tpTriggerPx`/`slTriggerPx` (tickSz),
-   * and automatically adapts to the OKX account's position mode (`net_mode` vs `long_short_mode`)
-   * and margin mode (`isolated` vs `cross`).
+   * - Validates account mode via GET /api/v5/account/config (blocks Simple mode with exact Error 51010 message).
+   * - Queries GET /api/v5/public/instruments?instType=SWAP and rounds `sz` to a valid multiple of `lotSz`.
+   * - Always uses `ordType: 'market'` for immediate execution.
+   * - Sends user's configured `tdMode` ('cross' or 'isolated').
+   * - Sends `posSide` ('long' or 'short') properly based on OKX account position mode (`long_short_mode` vs `net_mode`).
+   * - Confirms with OKX that the order state is `"filled"` before returning `ok: true`.
+   * - NEVER creates fake/simulated local orders if OKX returns an error!
    */
   public async placeOrder(params: {
     userId: string;
@@ -532,6 +689,7 @@ export class OkxRestClient {
     instId: string;
     side: 'buy' | 'sell';
     posSide: 'long' | 'short';
+    tdMode?: MarginMode;
     sz: number;
     entryPx: number;
     stopLossPx: number;
@@ -548,20 +706,54 @@ export class OkxRestClient {
       params.clOrdId
     );
     if (idemp.exists) {
-      const existingOrder = this.demoSimOrderMap.get(params.clOrdId);
+      const existingOrder = this.confirmedOrderCache.get(params.clOrdId);
       if (existingOrder) {
         return { ok: true, order: existingOrder };
       }
     }
 
-    // 2. Normalize sz and trigger prices to exact OKX instrument lotSz & tickSz
-    const inst = await this.getInstrumentInfo(params.instId);
-    const lotDecimals = Math.max(0, Math.round(-Math.log10(inst.lotSz || 0.01)));
-    const steppedSz = Math.floor(params.sz / inst.lotSz) * inst.lotSz;
-    const validSz = Math.max(inst.minSz, Number(steppedSz.toFixed(lotDecimals)));
+    // 2. Verify OKX Account Config (GET /api/v5/account/config)
+    const acctConfig = await this.getAccountConfig(params.userId, params.mode);
+    if (!acctConfig.connected) {
+      return {
+        ok: false,
+        error:
+          acctConfig.error ||
+          `Error: No se pudo conectar con tu cuenta de OKX (${params.mode.toUpperCase()}). Verifica tus credenciales API en Ajustes.`,
+      };
+    }
 
+    if (acctConfig.isSimpleMode) {
+      return {
+        ok: false,
+        error:
+          'Error 51010: Account mode mismatch — Tu cuenta de OKX está en modo "Simple" (acctLv=1). Cámbiala en OKX a "Margen de una sola moneda" (Single-currency margin) o "Margen de cartera" (Portfolio margin) para operar futuros SWAP.',
+      };
+    }
+
+    // 3. If OKX is in Net Mode (`net_mode`), verify there isn't an opposite position open on the same pair
+    if (acctConfig.posMode === 'net_mode') {
+      const exPositions = await this.getOpenPositionsFromExchange(params.userId, params.mode);
+      if (exPositions.fromExchange) {
+        const oppositeOpen = exPositions.positions.find(
+          (p) => p.instId === params.instId && p.posSide !== params.posSide
+        );
+        if (oppositeOpen) {
+          return {
+            ok: false,
+            error: `Error 51000: Tu cuenta OKX está en "Modo de posición Neto" (net_mode) y ya tienes una posición ${oppositeOpen.posSide.toUpperCase()} abierta en ${params.instId}. En modo Neto no se permite abrir LONG y SHORT al mismo tiempo en el mismo par. Cierra la posición actual o cambia OKX a "Modo Long/Short".`,
+          };
+        }
+      }
+    }
+
+    // 4. Query GET /api/v5/public/instruments?instType=SWAP and round `sz` to exact multiple of `lotSz`
+    const inst = await this.getInstrumentInfo(params.instId);
+    const validSz = this.roundSizeToLotSz(params.sz, inst);
     const validSlPx = roundPriceToTick(params.stopLossPx, inst.tickSz);
     const validTpPx = roundPriceToTick(params.takeProfitPx, inst.tickSz);
+
+    const tdMode: MarginMode = params.tdMode === 'isolated' ? 'isolated' : 'cross';
 
     const attachAlgoOrds = [
       {
@@ -574,49 +766,38 @@ export class OkxRestClient {
       },
     ];
 
-    // Candidate payload variants to handle both OKX Net mode (default) and Long/Short Hedge mode,
-    // as well as Isolated vs Cross margin configurations.
+    // Build payloads respecting user's tdMode ('cross' or 'isolated') and OKX's posMode ('long_short_mode' vs 'net_mode')
+    const primaryIsLongShort = acctConfig.posMode === 'long_short_mode';
+
+    const buildOrderPayload = (
+      usePosSide: boolean,
+      marginMode: MarginMode,
+      withAlgo: boolean
+    ): Record<string, unknown> => {
+      const body: Record<string, unknown> = {
+        instId: params.instId,
+        tdMode: marginMode,
+        side: params.side,
+        ordType: 'market',
+        sz: String(validSz),
+        clOrdId: params.clOrdId,
+      };
+      if (usePosSide) {
+        body.posSide = params.posSide;
+      }
+      if (withAlgo) {
+        body.attachAlgoOrds = attachAlgoOrds;
+      }
+      return body;
+    };
+
     const candidatePayloads: Array<Record<string, unknown>> = [
-      // Variant 1: Net mode (most common default on OKX Demo/Live) + isolated
-      {
-        instId: params.instId,
-        tdMode: 'isolated',
-        side: params.side,
-        ordType: 'market',
-        sz: String(validSz),
-        clOrdId: params.clOrdId,
-        attachAlgoOrds,
-      },
-      // Variant 2: Long/Short Hedge mode + isolated
-      {
-        instId: params.instId,
-        tdMode: 'isolated',
-        side: params.side,
-        posSide: params.posSide,
-        ordType: 'market',
-        sz: String(validSz),
-        clOrdId: params.clOrdId,
-        attachAlgoOrds,
-      },
-      // Variant 3: Net mode + cross margin (without attachAlgoOrds if algo attach restricted)
-      {
-        instId: params.instId,
-        tdMode: 'cross',
-        side: params.side,
-        ordType: 'market',
-        sz: String(validSz),
-        clOrdId: params.clOrdId,
-      },
-      // Variant 4: Long/Short Hedge mode + cross margin
-      {
-        instId: params.instId,
-        tdMode: 'cross',
-        side: params.side,
-        posSide: params.posSide,
-        ordType: 'market',
-        sz: String(validSz),
-        clOrdId: params.clOrdId,
-      },
+      // 1. Primary: matches detected posMode + user's configured tdMode + SL/TP attached
+      buildOrderPayload(primaryIsLongShort, tdMode, true),
+      // 2. Fallback if attachAlgoOrds is restricted on instrument/mode
+      buildOrderPayload(primaryIsLongShort, tdMode, false),
+      // 3. Fallback if posMode changed on OKX since cache
+      buildOrderPayload(!primaryIsLongShort, tdMode, true),
     ];
 
     let lastError = '';
@@ -626,68 +807,89 @@ export class OkxRestClient {
         Array<{ ordId: string; clOrdId: string; sCode: string; sMsg: string }>
       >(params.userId, params.mode, 'POST', '/api/v5/trade/order', payload);
 
-      // If no personal OKX keys configured, break immediately to Demo Simulator
-      if (res.simulatedFallback) {
-        break;
-      }
+      if (res.ok && res.data && res.data[0]?.sCode === '0' && res.data[0]?.ordId) {
+        const ordId = res.data[0].ordId;
 
-      if (res.ok && res.data && res.data[0]?.sCode === '0') {
+        // 5. Verify with OKX that the order reached "filled" state (market order confirmation)
+        let confirmedState: OrderRecord['state'] = 'pending';
+        let fillPx = params.entryPx;
+        let fillSz = validSz;
+        let fillFee = Number((validSz * params.entryPx * 0.0005).toFixed(4));
+
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const details = await this.getOrderDetailsFromExchange({
+            userId: params.userId,
+            mode: params.mode,
+            instId: params.instId,
+            ordId,
+          });
+          if (details.found) {
+            if (details.state === 'filled') {
+              confirmedState = 'filled';
+              if (details.avgPx && details.avgPx > 0) fillPx = details.avgPx;
+              if (details.accFillSz && details.accFillSz > 0) fillSz = details.accFillSz;
+              if (details.fee !== undefined) fillFee = Math.abs(details.fee);
+              break;
+            } else if (details.state === 'canceled' || details.state === 'mmp_canceled') {
+              return {
+                ok: false,
+                error: `Error OKX: La orden ${ordId} fue cancelada por OKX (estado: ${details.state}).`,
+              };
+            }
+          }
+          await new Promise((r) => setTimeout(r, 250));
+        }
+
+        // If GET /api/v5/trade/order didn't return yet on the first tick, check open positions on OKX
+        if (confirmedState !== 'filled') {
+          const exPos = await this.getOpenPositionsFromExchange(params.userId, params.mode);
+          const matchedPos = exPos.positions.find(
+            (p) => p.instId === params.instId && p.posSide === params.posSide
+          );
+          if (matchedPos) {
+            confirmedState = 'filled';
+            if (matchedPos.avgPx > 0) fillPx = matchedPos.avgPx;
+          }
+        }
+
+        if (confirmedState !== 'filled') {
+          return {
+            ok: false,
+            error: `Error OKX: La orden ${ordId} no fue confirmada como "filled" por OKX.`,
+          };
+        }
+
         const ord: OrderRecord = {
-          ordId: res.data[0].ordId,
+          ordId,
           clOrdId: params.clOrdId,
           instId: params.instId,
           side: params.side,
           posSide: params.posSide,
           ordType: 'market',
-          sz: validSz,
-          px: params.entryPx,
+          sz: fillSz,
+          px: fillPx,
           stopLossPx: validSlPx,
           takeProfitPx: validTpPx,
           state: 'filled',
-          fee: Number((validSz * params.entryPx * 0.0005).toFixed(4)),
-          reason: params.reason,
+          fee: fillFee,
+          reason: `${params.reason} [tdMode=${tdMode}, lotSz=${inst.lotSz}]`,
           mode: params.mode,
           strategyId: params.strategyId,
           createdAt: Date.now(),
         };
-        this.demoSimOrderMap.set(params.clOrdId, ord);
+        this.confirmedOrderCache.set(params.clOrdId, ord);
         return { ok: true, order: ord };
       }
 
-      lastError = res.error || 'Error en OKX API';
-      // Only retry next variant if error is related to posSide / tdMode / parameter mismatch (51000, 51010)
+      lastError = res.error || 'Error desconocido en OKX API';
       const sCode = res.sCode || '';
-      if (sCode && !['51000', '51010', '51004', '1'].includes(sCode)) {
+      // Only try fallback payload if error is posSide/algo parameter related (51000)
+      if (sCode && sCode !== '51000') {
         break;
       }
     }
 
-    // In DEMO mode, always ensure the user can execute and test Demo orders with SL/TP
-    // even if their OKX Demo account has not enabled Futures/SWAP mode or lacks Demo USDT margin.
-    if (params.mode === 'demo') {
-      const ord: OrderRecord = {
-        ordId: `OKXDEMO-${Date.now().toString(36).toUpperCase()}`,
-        clOrdId: params.clOrdId,
-        instId: params.instId,
-        side: params.side,
-        posSide: params.posSide,
-        ordType: 'market',
-        sz: validSz,
-        px: params.entryPx,
-        stopLossPx: validSlPx,
-        takeProfitPx: validTpPx,
-        state: 'filled',
-        fee: Number((validSz * params.entryPx * 0.0005).toFixed(4)),
-        reason: `${params.reason} [x-simulated-trading: 1]`,
-        mode: 'demo',
-        strategyId: params.strategyId,
-        createdAt: Date.now(),
-      };
-      this.demoSimOrderMap.set(params.clOrdId, ord);
-      return { ok: true, order: ord };
-    }
-
-    return { ok: false, error: lastError || 'Failed to place order on OKX' };
+    return { ok: false, error: lastError || 'Error enviando orden a OKX' };
   }
 
   // 8. POST /api/v5/trade/close-position
@@ -696,15 +898,19 @@ export class OkxRestClient {
     mode: TradingMode;
     instId: string;
     posSide: 'long' | 'short';
+    tdMode?: MarginMode;
   }): Promise<{ ok: boolean; error?: string }> {
-    // Try Net mode first, then Long/Short mode
+    const preferredMgn: MarginMode = params.tdMode === 'isolated' ? 'isolated' : 'cross';
+    const altMgn: MarginMode = preferredMgn === 'cross' ? 'isolated' : 'cross';
+
     const payloads: Array<Record<string, unknown>> = [
-      { instId: params.instId, mgnMode: 'isolated', autoCxl: true },
-      { instId: params.instId, mgnMode: 'isolated', posSide: params.posSide, autoCxl: true },
-      { instId: params.instId, mgnMode: 'cross', autoCxl: true },
-      { instId: params.instId, mgnMode: 'cross', posSide: params.posSide, autoCxl: true },
+      { instId: params.instId, mgnMode: preferredMgn, posSide: params.posSide, autoCxl: true },
+      { instId: params.instId, mgnMode: preferredMgn, autoCxl: true },
+      { instId: params.instId, mgnMode: altMgn, posSide: params.posSide, autoCxl: true },
+      { instId: params.instId, mgnMode: altMgn, autoCxl: true },
     ];
 
+    let lastError = '';
     for (const bodyPayload of payloads) {
       const res = await this.requestPrivate<Array<{ instId: string; posSide: string }>>(
         params.userId,
@@ -713,15 +919,13 @@ export class OkxRestClient {
         '/api/v5/trade/close-position',
         bodyPayload
       );
-      if (res.ok || res.simulatedFallback) {
+      if (res.ok) {
         return { ok: true };
       }
+      lastError = res.error || lastError;
     }
 
-    if (params.mode === 'demo') {
-      return { ok: true };
-    }
-    return { ok: false, error: 'Error cerrando posición en OKX' };
+    return { ok: false, error: lastError || 'Error cerrando posición en OKX' };
   }
 
   // 9. GET /api/v5/trade/orders-history
@@ -753,7 +957,12 @@ export class OkxRestClient {
             clOrdId: item.clOrdId || item.ordId,
             instId: item.instId,
             side: item.side,
-            posSide: item.posSide || (item.side === 'buy' ? 'long' : 'short'),
+            posSide:
+              item.posSide === 'short' || item.posSide === 'long'
+                ? item.posSide
+                : item.side === 'buy'
+                ? 'long'
+                : 'short',
             ordType: item.ordType || 'market',
             sz: Number(item.accFillSz || 0),
             px: Number(item.avgPx || 0),

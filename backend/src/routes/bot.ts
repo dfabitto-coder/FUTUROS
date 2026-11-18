@@ -2,6 +2,7 @@ import { Router, Response } from 'express';
 import { AuthenticatedRequest, createRateLimiter, requireAuth } from '../auth/authMiddleware.ts';
 import { botEngine } from '../bot/botEngine.ts';
 import { strategyEngine } from '../bot/strategyEngine.ts';
+import { okxRest } from '../services/okxRest.ts';
 import { upstash } from '../services/upstashClient.ts';
 import { RiskProfile, StrategyConfig, TradingMode } from '../types/index.ts';
 
@@ -19,6 +20,17 @@ botRouter.get('/chart', async (req: AuthenticatedRequest, res: Response) => {
   const instId = (req.query.instId as string) || 'BTC-USDT-SWAP';
   const payload = await strategyEngine.getChartPayload(instId, botEngine.getConfig());
   res.json(payload);
+});
+
+botRouter.post('/sync-positions', controlLimiter, async (req: AuthenticatedRequest, res: Response) => {
+  const result = await botEngine.syncPositionsWithOkx(req.user!.userId, req.user!.email);
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+botRouter.get('/account-config', async (req: AuthenticatedRequest, res: Response) => {
+  const mode = (req.query.mode as TradingMode) || botEngine.getMode();
+  const config = await okxRest.getAccountConfig(req.user!.userId, mode, true);
+  res.json(config);
 });
 
 botRouter.post('/start', controlLimiter, async (req: AuthenticatedRequest, res: Response) => {
@@ -120,6 +132,7 @@ botRouter.put('/credentials', controlLimiter, async (req: AuthenticatedRequest, 
   }
 
   await upstash.saveOkxCredentials(req.user!.userId, mode, apiKey, secretKey, passphrase);
+  await okxRest.getAccountConfig(req.user!.userId, mode, true);
   await botEngine.recordAudit(
     req.user!.userId,
     req.user!.email,

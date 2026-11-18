@@ -155,12 +155,23 @@ export class BotEngine {
   }
 
   private async reconcilePositionsWithOkx(): Promise<void> {
+    // Clean up any legacy simulated OKXDEMO positions that were never on OKX
+    const initialLocal = positionManager
+      .getOpenPositions()
+      .filter((p) => !p.posId.startsWith('OKXDEMO-'));
+    if (initialLocal.length !== positionManager.getOpenPositions().length) {
+      positionManager.setInitialPositions(initialLocal);
+      await this.persistState();
+    }
+
     const exchangeData = await okxRest.getOpenPositionsFromExchange(this.activeUserId, this.mode);
     if (!exchangeData.fromExchange) {
       await this.log(
-        'INFO',
+        'WARN',
         'Reconciliation',
-        ` Estado recuperado desde Upstash Redis (${positionManager.getOpenPositions().length} posiciones locales).`
+        `No se pudo sincronizar con GET /api/v5/account/positions (${
+          exchangeData.error || 'Sin conexión o credenciales'
+        }).`
       );
       return;
     }
@@ -168,7 +179,7 @@ export class BotEngine {
     const localPositions = positionManager.getOpenPositions();
     const reconciled: Position[] = [];
 
-    // 1. Check registered positions against OKX
+    // 1. Keep ONLY positions that actually exist on OKX (if OKX doesn't have it, it disappears from the app)
     for (const local of localPositions) {
       const match = exchangeData.positions.find(
         (ex) => ex.instId === local.instId && ex.posSide === local.side
@@ -177,19 +188,21 @@ export class BotEngine {
         reconciled.push({
           ...local,
           sz: match.pos,
-          markPx: match.markPx,
+          avgPx: match.avgPx > 0 ? match.avgPx : local.avgPx,
+          markPx: match.markPx > 0 ? match.markPx : local.markPx,
           upl: match.upl,
+          uplRatio: match.uplRatio,
         });
       } else {
         await this.log(
           'WARN',
           'Reconciliation',
-          `Posición registrada en ${local.instId} (${local.side}) ya fue cerrada en OKX durante desconexión. Marcada como cerrada.`
+          `Posición ${local.instId} (${local.side.toUpperCase()}) eliminada de la app porque NO existe abierta en OKX.`
         );
       }
     }
 
-    // 2. Detect orphan positions (open on OKX but not registered in Upstash)
+    // 2. Add positions that exist on OKX but were not yet in the app's table
     for (const ex of exchangeData.positions) {
       const existsLocally = reconciled.some(
         (loc) => loc.instId === ex.instId && loc.side === ex.posSide
@@ -197,15 +210,15 @@ export class BotEngine {
       if (!existsLocally) {
         const slOffset = ex.avgPx * (this.config.stopLossPercent / 100);
         const tpOffset = ex.avgPx * (this.config.takeProfitPercent / 100);
-        const orphanPos: Position = {
-          posId: `ORPHAN-${ex.instId}-${Date.now()}`,
+        const syncedPos: Position = {
+          posId: ex.posId || `OKX-${ex.instId}-${Date.now()}`,
           instId: ex.instId,
           side: ex.posSide,
           sz: ex.pos,
           avgPx: ex.avgPx,
           markPx: ex.markPx,
           upl: ex.upl,
-          uplRatio: ex.avgPx > 0 ? ((ex.markPx - ex.avgPx) / ex.avgPx) * 100 : 0,
+          uplRatio: ex.uplRatio,
           stopLossPx: Number(
             (ex.posSide === 'long' ? ex.avgPx - slOffset : ex.avgPx + slOffset).toPrecision(6)
           ),
@@ -219,27 +232,64 @@ export class BotEngine {
           trailingActivated: false,
           highestPx: ex.markPx,
           lowestPx: ex.markPx,
-          openedAt: Date.now(),
+          openedAt: ex.cTime || Date.now(),
           mode: this.mode,
           sector: getSectorForInstrument(ex.instId),
-          strategyId: 'orphan_reconciled',
-          clOrdId: `ORPHAN${Date.now()}`,
-          orphan: true,
+          strategyId: this.config.activeStrategyId,
+          clOrdId: `SYNC-${Date.now()}`,
         };
-        reconciled.push(orphanPos);
+        reconciled.push(syncedPos);
 
-        const alertMsg = `Posición huérfana detectada en OKX: ${ex.instId} (${ex.posSide.toUpperCase()}) sz=${ex.pos} @ ${ex.avgPx}. Incorporada al monitoreo de riesgo.`;
-        await this.log('WARN', 'Reconciliation', alertMsg);
-        await telegramNotifier.notify(
-          this.activeUserId,
-          'criticalError',
-          'Posición Huérfana Detectada en OKX',
-          alertMsg
-        );
+        const alertMsg = `Posición sincronizada desde OKX: ${ex.instId} (${ex.posSide.toUpperCase()}) sz=${ex.pos} @ ${ex.avgPx}.`;
+        await this.log('INFO', 'Reconciliation', alertMsg);
       }
     }
 
     positionManager.setInitialPositions(reconciled);
+    await this.persistState();
+  }
+
+  /**
+   * Manual & On-Demand Real Synchronization with OKX (`GET /api/v5/account/positions`):
+   * Updates the "Posiciones Abiertas" table in the app to match OKX 100%.
+   * Any position not open on OKX disappears from the app immediately.
+   */
+  public async syncPositionsWithOkx(
+    userId: string,
+    userEmail: string
+  ): Promise<{ ok: boolean; message: string; openPositions: Position[] }> {
+    this.activeUserId = userId;
+    this.activeUserEmail = userEmail;
+
+    const exchangeData = await okxRest.getOpenPositionsFromExchange(userId, this.mode);
+    if (!exchangeData.fromExchange) {
+      const errMsg =
+        exchangeData.error ||
+        `No se pudo consultar GET /api/v5/account/positions en OKX (${this.mode.toUpperCase()}).`;
+      await this.log('ERROR', 'OKX_Sync', errMsg);
+      return {
+        ok: false,
+        message: errMsg,
+        openPositions: positionManager.getOpenPositions(),
+      };
+    }
+
+    const previousCount = positionManager.getOpenPositions().length;
+    await this.reconcilePositionsWithOkx();
+    const currentPositions = positionManager.getOpenPositions();
+
+    const msg = `Sincronización con OKX (${this.mode.toUpperCase()}) completada: ${
+      currentPositions.length
+    } posición(es) abierta(s) en OKX (antes en app: ${previousCount}).`;
+    await this.recordAudit(userId, userEmail, 'POSITIONS_SYNC', msg);
+    await this.log('INFO', 'OKX_Sync', msg);
+    this.broadcastSnapshot();
+
+    return {
+      ok: true,
+      message: msg,
+      openPositions: currentPositions,
+    };
   }
 
   private async onCandleTick(instId: string, candle: Candle): Promise<void> {
@@ -431,12 +481,13 @@ export class BotEngine {
         return { executed: false, message: guardCheck.reason || 'Rechazado por RiskGuard' };
       }
 
-      // 3. Execute Order via Idempotent OrderExecutor
+      // 3. Execute Order via Idempotent OrderExecutor (market order + tdMode + lotSz validation)
       const execRes = await orderExecutor.executeEntryOrder({
         userId: this.activeUserId,
         mode: this.mode,
         instId,
         side: signal.side,
+        tdMode: this.config.tdMode || 'cross',
         sz: signal.sz,
         entryPx: signal.entryPx,
         stopLossPx: signal.stopLossPx,
@@ -446,7 +497,8 @@ export class BotEngine {
         candleTs,
       });
 
-      if (execRes.ok && execRes.order) {
+      // ONLY add position if OKX confirmed state === "filled"
+      if (execRes.ok && execRes.order && execRes.order.state === 'filled') {
         strategyEngine.recordTradeExecuted(instId);
         positionManager.addPosition({
           ordId: execRes.order.ordId,
@@ -454,25 +506,27 @@ export class BotEngine {
           instId,
           side: signal.side,
           sz: execRes.order.sz,
-          entryPx: signal.entryPx,
+          entryPx: execRes.order.px || signal.entryPx,
           stopLossPx: execRes.order.stopLossPx || signal.stopLossPx,
           takeProfitPx: execRes.order.takeProfitPx || signal.takeProfitPx,
           mode: this.mode,
           strategyId: this.config.activeStrategyId,
         });
 
-        const msg = `Orden ${signal.side.toUpperCase()} ejecutada en ${instId}: sz=${
-          execRes.order.sz
-        } @ ${signal.entryPx} | SL=${execRes.order.stopLossPx || signal.stopLossPx} | TP=${
-          execRes.order.takeProfitPx || signal.takeProfitPx
-        } | clOrdId=${execRes.order.clOrdId}`;
+        await this.reconcilePositionsWithOkx();
+
+        const msg = `Orden ${signal.side.toUpperCase()} ejecutada (filled) en OKX (${instId}): ordId=${
+          execRes.order.ordId
+        } | sz=${execRes.order.sz} @ ${execRes.order.px || signal.entryPx} | SL=${
+          execRes.order.stopLossPx || signal.stopLossPx
+        } | TP=${execRes.order.takeProfitPx || signal.takeProfitPx}`;
         await this.log('SIGNAL', 'OrderExecutor', msg);
         await telegramNotifier.notify(
           this.activeUserId,
           'tradeOpen',
           `Apertura de Posición ${signal.side.toUpperCase()} (${instId})`,
           `Par: ${instId}\nLado: ${signal.side.toUpperCase()}\nPrecio Entrada: ${
-            signal.entryPx
+            execRes.order.px || signal.entryPx
           }\nTamaño: ${execRes.order.sz} contratos\nSL: ${
             execRes.order.stopLossPx || signal.stopLossPx
           } | TP: ${execRes.order.takeProfitPx || signal.takeProfitPx}\nModo: ${this.mode.toUpperCase()}`
@@ -482,8 +536,9 @@ export class BotEngine {
         return { executed: true, message: msg, order: execRes.order };
       } else {
         this.lastError = execRes.error || 'Error enviando orden a OKX';
-        await this.log('ERROR', 'OrderExecutor', this.lastError);
+        await this.log('ERROR', 'OKX_API', this.lastError);
         await this.periodicRiskAndHealthCheck();
+        this.broadcastSnapshot();
         return { executed: false, message: this.lastError };
       }
     }
@@ -492,7 +547,13 @@ export class BotEngine {
   }
 
   /**
-   * Manual / Demo Test Order Trigger from Dashboard
+   * Manual LONG / SHORT Order Trigger from Dashboard:
+   * - Uses ordType = 'market' for immediate execution.
+   * - Sends user's configured tdMode ('cross' or 'isolated').
+   * - Validates and rounds sz to a multiple of lotSz from GET /api/v5/public/instruments?instType=SWAP.
+   * - Checks OKX posMode (Net vs Long/Short) and blocks opposite simultaneous positions in Net mode.
+   * - NEVER adds the position to the UI unless OKX confirms state === 'filled'.
+   * - Logs the exact OKX error in Logs if the order fails.
    */
   public async executeManualOrTestOrder(params: {
     userId: string;
@@ -506,6 +567,22 @@ export class BotEngine {
       };
     }
 
+    this.activeUserId = params.userId;
+
+    // Check if there is an opposite position already open locally when OKX is in Net mode
+    const acctConfig = await okxRest.getAccountConfig(params.userId, this.mode);
+    const existingLocalForPair = positionManager.getPositionByInstId(params.instId);
+    if (
+      acctConfig.posMode === 'net_mode' &&
+      existingLocalForPair &&
+      existingLocalForPair.side !== params.side
+    ) {
+      const netErr = `Error 51000: OKX está en "Modo de posición Neto" (net_mode) y ya existe una posición ${existingLocalForPair.side.toUpperCase()} en ${params.instId}. En modo Neto no se permite tener Long y Short abiertos al mismo tiempo.`;
+      await this.log('ERROR', 'OKX_API', netErr);
+      this.broadcastSnapshot();
+      return { ok: false, message: netErr };
+    }
+
     const candles = await strategyEngine.ensurePairInitialized(
       params.instId,
       this.config.executionTimeframe,
@@ -517,6 +594,8 @@ export class BotEngine {
       this.mode,
       positionManager.getOpenPositions()
     );
+
+    // Query GET /api/v5/public/instruments?instType=SWAP&instId=... for exact lotSz, minSz, ctVal, tickSz
     const instrument = await okxRest.getInstrumentInfo(params.instId);
 
     const slOffset = currentPrice * (this.config.stopLossPercent / 100);
@@ -539,62 +618,75 @@ export class BotEngine {
       ).toFixed(tickDecimals)
     );
 
-    const effectiveAvail = balance.availEqUsdt > 0 ? balance.availEqUsdt : 10000;
+    const effectiveAvail = balance.availEqUsdt > 0 ? balance.availEqUsdt : 1000;
     const riskUsdt = effectiveAvail * (this.config.riskPercent / 100);
     const rawBaseSz = riskUsdt / Math.max(slOffset, 0.0001);
     const rawContracts = instrument.ctVal > 0 ? rawBaseSz / instrument.ctVal : rawBaseSz;
-    const decimals = Math.max(0, Math.round(-Math.log10(instrument.lotSz || 0.01)));
-    const sz = Math.max(
-      instrument.minSz,
-      Number((Math.floor(rawContracts / instrument.lotSz) * instrument.lotSz).toFixed(decimals))
-    );
+    const sz = okxRest.roundSizeToLotSz(rawContracts, instrument);
+    const tdMode = this.config.tdMode || 'cross';
 
     const execRes = await orderExecutor.executeEntryOrder({
       userId: params.userId,
       mode: this.mode,
       instId: params.instId,
       side: params.side,
+      tdMode,
       sz,
       entryPx: currentPrice,
       stopLossPx,
       takeProfitPx,
       strategyId: this.config.activeStrategyId,
-      reason: `Orden ${this.mode.toUpperCase()} con SL (${stopLossPx}) y TP (${takeProfitPx})`,
+      reason: `Orden manual a mercado (${this.mode.toUpperCase()}, tdMode=${tdMode})`,
       candleTs: Date.now(),
     });
 
-    if (execRes.ok && execRes.order) {
+    // Strictly require OKX confirmation with state === "filled" before adding position
+    if (execRes.ok && execRes.order && execRes.order.state === 'filled') {
       positionManager.addPosition({
         ordId: execRes.order.ordId,
         clOrdId: execRes.order.clOrdId,
         instId: params.instId,
         side: params.side,
         sz: execRes.order.sz,
-        entryPx: currentPrice,
+        entryPx: execRes.order.px || currentPrice,
         stopLossPx: execRes.order.stopLossPx || stopLossPx,
         takeProfitPx: execRes.order.takeProfitPx || takeProfitPx,
         mode: this.mode,
         strategyId: this.config.activeStrategyId,
       });
 
-      const msg = `Orden ${params.side.toUpperCase()} enviada en ${params.instId}: sz=${execRes.order.sz} @ ${currentPrice} (SL=${execRes.order.stopLossPx || stopLossPx}, TP=${execRes.order.takeProfitPx || takeProfitPx})`;
+      // Immediately reconcile with GET /api/v5/account/positions on OKX
+      await this.reconcilePositionsWithOkx();
+
+      const msg = `Orden ${params.side.toUpperCase()} ejecutada (filled) en OKX (${
+        params.instId
+      }): ordId=${execRes.order.ordId} | sz=${execRes.order.sz} (lotSz=${instrument.lotSz}) @ ${
+        execRes.order.px || currentPrice
+      } | tdMode=${tdMode}`;
       await this.log('SIGNAL', 'OrderExecutor', msg);
       await telegramNotifier.notify(
         params.userId,
         'tradeOpen',
         `Apertura de Posición ${params.side.toUpperCase()} (${params.instId})`,
-        `Par: ${params.instId}\nLado: ${params.side.toUpperCase()}\nPrecio Entrada: ${currentPrice}\nTamaño: ${
-          execRes.order.sz
-        } contratos\nSL: ${execRes.order.stopLossPx || stopLossPx} | TP: ${
-          execRes.order.takeProfitPx || takeProfitPx
-        }\nModo: ${this.mode.toUpperCase()}`
+        `Par: ${params.instId}\nLado: ${params.side.toUpperCase()}\nPrecio Entrada: ${
+          execRes.order.px || currentPrice
+        }\nTamaño: ${execRes.order.sz} contratos\nMargen: ${tdMode.toUpperCase()}\nSL: ${
+          execRes.order.stopLossPx || stopLossPx
+        } | TP: ${execRes.order.takeProfitPx || takeProfitPx}\nModo: ${this.mode.toUpperCase()}`
       );
       await this.persistState();
       this.broadcastSnapshot();
       return { ok: true, message: msg, order: execRes.order };
     }
 
-    return { ok: false, message: execRes.error || 'Error al ejecutar orden' };
+    const exactError = execRes.error || 'Error desconocido al ejecutar orden en OKX';
+    await this.log(
+      'ERROR',
+      'OKX_API',
+      `Fallo al abrir ${params.side.toUpperCase()} en ${params.instId} (tdMode=${tdMode}, sz=${sz}): ${exactError}`
+    );
+    this.broadcastSnapshot();
+    return { ok: false, message: exactError };
   }
 
   private async periodicRiskAndHealthCheck(): Promise<void> {
@@ -1009,9 +1101,10 @@ export class BotEngine {
 
   public async getStatusSnapshot(): Promise<BotStatusSnapshot> {
     const openPositions = positionManager.getOpenPositions();
-    const [balance, telegramConfigured] = await Promise.all([
+    const [balance, telegramConfigured, okxAccountConfig] = await Promise.all([
       okxRest.getAccountBalance(this.activeUserId, this.mode, openPositions),
       telegramNotifier.isConfigured(this.activeUserId),
+      okxRest.getAccountConfig(this.activeUserId, this.mode),
     ]);
     const totalOpenRiskUsdt = openPositions.reduce(
       (sum, p) => sum + Math.abs(p.avgPx - p.stopLossPx) * p.sz,
@@ -1048,6 +1141,7 @@ export class BotEngine {
       correlationMatrix,
       telegramConfigured,
       autoStartOnBoot: process.env.AUTO_START_ON_BOOT === 'true',
+      okxAccountConfig,
     };
   }
 

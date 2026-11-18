@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { OrderRecord, TradingMode } from '../types/index.ts';
+import { MarginMode, OrderRecord, TradingMode } from '../types/index.ts';
 import { okxRest } from '../services/okxRest.ts';
 import { upstash } from '../services/upstashClient.ts';
 
@@ -31,6 +31,7 @@ export class OrderExecutor {
     mode: TradingMode;
     instId: string;
     side: 'long' | 'short';
+    tdMode?: MarginMode;
     sz: number;
     entryPx: number;
     stopLossPx: number;
@@ -49,6 +50,7 @@ export class OrderExecutor {
       instId: params.instId,
       side: orderSide,
       posSide: params.side,
+      tdMode: params.tdMode,
       sz: params.sz,
       entryPx: params.entryPx,
       stopLossPx: params.stopLossPx,
@@ -58,8 +60,14 @@ export class OrderExecutor {
       reason: params.reason,
     });
 
-    // If network/transient failure, verify idempotency on OKX before retrying once
-    if (!res.ok) {
+    // Only retry if it was a transient network failure (not a deterministic OKX API code rejection)
+    const isDeterministicRejection =
+      res.error &&
+      (res.error.startsWith('Error 5') ||
+        res.error.includes('credenciales') ||
+        res.error.includes('Simple'));
+
+    if (!res.ok && !isDeterministicRejection) {
       const existsCheck = await okxRest.checkOrderExistsByClOrdId(
         params.userId,
         params.mode,
@@ -73,6 +81,7 @@ export class OrderExecutor {
           instId: params.instId,
           side: orderSide,
           posSide: params.side,
+          tdMode: params.tdMode,
           sz: params.sz,
           entryPx: params.entryPx,
           stopLossPx: params.stopLossPx,
@@ -84,7 +93,7 @@ export class OrderExecutor {
       }
     }
 
-    if (res.ok && res.order) {
+    if (res.ok && res.order && res.order.state === 'filled') {
       this.consecutiveErrors = 0;
       this.recordOrderTimestamp();
       await upstash.pushOrder(res.order);

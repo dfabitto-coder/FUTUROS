@@ -2,11 +2,25 @@ export type BotState = 'STOPPED' | 'RUNNING' | 'PAUSED' | 'KILLED';
 
 export type TradingMode = 'demo' | 'live';
 
+export type MarginMode = 'cross' | 'isolated';
+
 export type RiskProfile = 'conservador' | 'normal' | 'arriesgado';
 
 export type MarketRegime = 'TRENDING_UP' | 'TRENDING_DOWN' | 'RANGING' | 'HIGH_VOLATILITY';
 
 export type Sector = 'L1' | 'DeFi' | 'Memes' | 'Infra' | 'L2';
+
+export interface OkxAccountConfig {
+  connected: boolean;
+  acctLv: string; // '1' = Simple, '2' = Single-currency margin, '3' = Multi-currency margin, '4' = Portfolio margin
+  acctLvLabel: string;
+  isSimpleMode: boolean;
+  posMode: 'long_short_mode' | 'net_mode' | string;
+  posModeLabel: string;
+  uid?: string;
+  error?: string;
+  updatedAt: number;
+}
 
 export interface Candle {
   ts: number;       // Opening time in ms
@@ -66,6 +80,7 @@ export interface StrategyConfig {
   cooldownHours: number;           // Default 4
   requireManualResumeAfterCooldown: boolean; // Default false
   autonomousMode?: boolean;        // Default true (Modo 100% Desatendido / Auto-Resume)
+  tdMode?: MarginMode;             // 'cross' (Cruzado) or 'isolated' (Aislado)
 }
 
 export interface Position {
@@ -144,6 +159,7 @@ export interface AuditEntry {
     | 'RISK_PROFILE_CHANGE'
     | 'TELEGRAM_CONFIG_UPDATE'
     | 'MANUAL_POSITION_CLOSE'
+    | 'POSITIONS_SYNC'
     | 'AUTONOMOUS_STRATEGY_SWITCH'
     | 'SHUTDOWN'
     | 'STARTUP_RECONCILIATION';
@@ -284,4 +300,5 @@ export interface BotStatusSnapshot {
   correlationMatrix: Record<string, Record<string, number>>;
   telegramConfigured?: boolean;
   autoStartOnBoot?: boolean;
+  okxAccountConfig?: OkxAccountConfig;
 }

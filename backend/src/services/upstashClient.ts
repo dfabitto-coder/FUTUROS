@@ -346,40 +346,64 @@ export class UpstashRedisService {
     secretKey: string,
     passphrase: string
   ): Promise<void> {
-    await this.hset(`credenciales:${userId}:${mode}`, {
+    const payload = {
       apiKeyEnc: encryptSecret(apiKey.trim()),
       secretKeyEnc: encryptSecret(secretKey.trim()),
       passphraseEnc: encryptSecret(passphrase.trim()),
       updatedAt: String(Date.now()),
-    });
+    };
+    await this.hset(`credenciales:${userId}:${mode}`, payload);
+    await this.hset(`credenciales:global:${mode}`, payload);
+    if (userId !== 'usr_admin_default') {
+      await this.hset(`credenciales:usr_admin_default:${mode}`, payload);
+    }
   }
 
   public async getDecryptedOkxCredentials(
     userId: string,
     mode: TradingMode
   ): Promise<{ apiKey: string; secretKey: string; passphrase: string } | null> {
-    const hash = await this.hgetall(`credenciales:${userId}:${mode}`);
-    if (hash && hash.apiKeyEnc && hash.secretKeyEnc && hash.passphraseEnc) {
-      const apiKey = decryptSecret(hash.apiKeyEnc);
-      const secretKey = decryptSecret(hash.secretKeyEnc);
-      const passphrase = decryptSecret(hash.passphraseEnc);
-      if (apiKey && secretKey && passphrase) {
-        return { apiKey, secretKey, passphrase };
+    const candidateKeys = [
+      `credenciales:${userId}:${mode}`,
+      `credenciales:global:${mode}`,
+      `credenciales:usr_admin_default:${mode}`,
+    ];
+
+    for (const key of candidateKeys) {
+      const hash = await this.hgetall(key);
+      if (hash && hash.apiKeyEnc && hash.secretKeyEnc && hash.passphraseEnc) {
+        const apiKey = decryptSecret(hash.apiKeyEnc).trim();
+        const secretKey = decryptSecret(hash.secretKeyEnc).trim();
+        const passphrase = decryptSecret(hash.passphraseEnc).trim();
+        if (apiKey && secretKey && passphrase) {
+          return { apiKey, secretKey, passphrase };
+        }
       }
     }
+
     // Check environment fallback if user hasn't stored credentials in UI yet
-    if (mode === 'demo' && process.env.OKX_DEMO_API_KEY && process.env.OKX_DEMO_SECRET_KEY && process.env.OKX_DEMO_PASSPHRASE) {
+    if (
+      mode === 'demo' &&
+      process.env.OKX_DEMO_API_KEY &&
+      process.env.OKX_DEMO_SECRET_KEY &&
+      process.env.OKX_DEMO_PASSPHRASE
+    ) {
       return {
-        apiKey: process.env.OKX_DEMO_API_KEY,
-        secretKey: process.env.OKX_DEMO_SECRET_KEY,
-        passphrase: process.env.OKX_DEMO_PASSPHRASE,
+        apiKey: process.env.OKX_DEMO_API_KEY.trim(),
+        secretKey: process.env.OKX_DEMO_SECRET_KEY.trim(),
+        passphrase: process.env.OKX_DEMO_PASSPHRASE.trim(),
       };
     }
-    if (mode === 'live' && process.env.OKX_LIVE_API_KEY && process.env.OKX_LIVE_SECRET_KEY && process.env.OKX_LIVE_PASSPHRASE) {
+    if (
+      mode === 'live' &&
+      process.env.OKX_LIVE_API_KEY &&
+      process.env.OKX_LIVE_SECRET_KEY &&
+      process.env.OKX_LIVE_PASSPHRASE
+    ) {
       return {
-        apiKey: process.env.OKX_LIVE_API_KEY,
-        secretKey: process.env.OKX_LIVE_SECRET_KEY,
-        passphrase: process.env.OKX_LIVE_PASSPHRASE,
+        apiKey: process.env.OKX_LIVE_API_KEY.trim(),
+        secretKey: process.env.OKX_LIVE_SECRET_KEY.trim(),
+        passphrase: process.env.OKX_LIVE_PASSPHRASE.trim(),
       };
     }
     return null;
@@ -395,7 +419,7 @@ export class UpstashRedisService {
     const live = await this.getDecryptedOkxCredentials(userId, 'live');
     return {
       demoConfigured: Boolean(demo?.apiKey),
-      demoMaskedKey: demo?.apiKey ? maskCredential(demo.apiKey) : 'Modo Simulador Local / Sin API Key personal',
+      demoMaskedKey: demo?.apiKey ? maskCredential(demo.apiKey) : 'No configurada (Requerida para operar en OKX Demo)',
       liveConfigured: Boolean(live?.apiKey),
       liveMaskedKey: live?.apiKey ? maskCredential(live.apiKey) : 'No configurada',
     };

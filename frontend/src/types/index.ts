@@ -1,8 +1,20 @@
 export type BotState = 'STOPPED' | 'RUNNING' | 'PAUSED' | 'KILLED';
 export type TradingMode = 'demo' | 'live';
 export type RiskProfile = 'conservador' | 'normal' | 'arriesgado';
+export type MarginMode = 'cross' | 'isolated';
 export type MarketRegime = 'TRENDING_UP' | 'TRENDING_DOWN' | 'RANGING' | 'HIGH_VOLATILITY';
 export type Sector = 'L1' | 'DeFi' | 'Memes' | 'Infra' | 'L2';
+
+export interface OkxAccountConfig {
+  acctLv: '1' | '2' | '3' | '4' | 'unknown';
+  acctLvLabel: string;
+  posMode: 'long_short_mode' | 'net_mode' | 'unknown';
+  posModeLabel: string;
+  isSimpleMode: boolean;
+  connected: boolean;
+  error?: string;
+  updatedAt: number;
+}
 
 export type ActiveTab =
   | 'dashboard'
@@ -14,6 +26,7 @@ export type ActiveTab =
 
 export interface StrategyConfig {
   riskProfile?: RiskProfile;
+  tdMode?: MarginMode;
   activeStrategyId: 'ema_rsi' | 'bollinger_trend' | 'mean_reversion';
   emaFast: number;
   emaSlow: number;
@@ -148,6 +161,7 @@ export interface BotStatusSnapshot {
   correlationMatrix: Record<string, Record<string, number>>;
   telegramConfigured?: boolean;
   autoStartOnBoot?: boolean;
+  okxAccountConfig?: OkxAccountConfig;
 }
 
 export interface DailyStats {

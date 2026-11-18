@@ -63,6 +63,7 @@ export const RISK_PROFILES: Record<
 
 export const DEFAULT_STRATEGY_CONFIG: StrategyConfig = {
   riskProfile: 'normal',
+  tdMode: 'cross',
   activeStrategyId: 'ema_rsi',
   emaFast: 20,
   emaSlow: 50,
