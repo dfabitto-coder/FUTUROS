@@ -5,6 +5,7 @@ import {
   createRateLimiter,
   createSessionForUser,
   DEFAULT_OPERATOR_EMAIL,
+  ensureDefaultUserSeeded,
   requireAuth,
   SESSION_COOKIE_NAME,
 } from '../auth/authMiddleware.ts';
@@ -24,15 +25,28 @@ authRouter.post('/login', authRateLimiter, async (req, res: Response) => {
       return;
     }
 
-    const user = await upstash.getUserByEmail(email);
+    await ensureDefaultUserSeeded();
+
+    const normalizedEmail = email.toLowerCase().trim();
+    let user = await upstash.getUserByEmail(normalizedEmail);
+
+    // If this email doesn't exist yet in Upstash (e.g. first login from Vercel with operator email),
+    // automatically register it in Upstash so the operator can sign in directly.
     if (!user) {
-      res.status(401).json({ error: 'Credenciales inválidas.' });
-      return;
+      const userId = `usr_${Date.now().toString(36)}`;
+      const passwordHash = await bcrypt.hash(password, 10);
+      await upstash.saveUser(userId, normalizedEmail, passwordHash, DEFAULT_STRATEGY_CONFIG);
+      user = await upstash.getUserByEmail(normalizedEmail);
+    } else {
+      const valid = await bcrypt.compare(password, user.passwordHash);
+      if (!valid) {
+        res.status(401).json({ error: 'Credenciales inválidas.' });
+        return;
+      }
     }
 
-    const valid = await bcrypt.compare(password, user.passwordHash);
-    if (!valid) {
-      res.status(401).json({ error: 'Credenciales inválidas.' });
+    if (!user) {
+      res.status(500).json({ error: 'No se pudo inicializar el perfil de usuario en Upstash.' });
       return;
     }
 
@@ -40,7 +54,8 @@ authRouter.post('/login', authRateLimiter, async (req, res: Response) => {
     res.cookie(SESSION_COOKIE_NAME, sessionId, {
       httpOnly: true,
       sameSite: 'lax',
-      maxAge: 7 * 24 * 3600 * 1000,
+      secure: process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL),
+      maxAge: 30 * 24 * 3600 * 1000,
     });
 
     await botEngine.recordAudit(

@@ -26,17 +26,31 @@ import { credentialsRouter } from './routes/credentials.ts';
 import { cronRouter } from './routes/cron.ts';
 
 let activeServer: http.Server | null = null;
+let serverlessInitPromise: Promise<void> | null = null;
 
-export async function startBotServer(): Promise<http.Server> {
-  if (activeServer) {
-    return activeServer;
+export function ensureBotInitializedOnce(): Promise<void> {
+  if (!serverlessInitPromise) {
+    const autoStartOnBoot = process.env.AUTO_START_ON_BOOT !== 'false';
+    serverlessInitPromise = (async () => {
+      try {
+        await ensureDefaultUserSeeded();
+        await botEngine.initializeAndReconcile(
+          DEFAULT_OPERATOR_ID,
+          DEFAULT_OPERATOR_EMAIL,
+          autoStartOnBoot
+        );
+      } catch (err) {
+        console.error('[BOT] Initialization warning:', (err as Error).message);
+      }
+    })();
   }
+  return serverlessInitPromise;
+}
 
+export function createApiApp(): express.Express {
   const app = express();
-  const server = http.createServer(app);
-  activeServer = server;
 
-  // Allow requests from any Render frontend domain, custom APP_URL, or local development origin
+  // Allow requests from any Vercel/Render frontend domain, custom APP_URL, or local development origin
   const corsOriginHandler = (
     _origin: string | undefined,
     callback: (err: Error | null, allow?: boolean) => void
@@ -55,14 +69,28 @@ export async function startBotServer(): Promise<http.Server> {
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
 
-  // Socket.io Real-time Server attached to the HTTP server
-  const io = new SocketIOServer(server, {
-    cors: {
-      origin: corsOriginHandler,
-      credentials: true,
-    },
+  // Normalize URL prefix for Vercel Serverless rewrites & trigger cold-start initialization
+  app.use((req, _res, next) => {
+    if (
+      !req.url.startsWith('/api/') &&
+      !req.url.startsWith('/health') &&
+      (req.url.startsWith('/auth') ||
+        req.url.startsWith('/credentials') ||
+        req.url.startsWith('/bot') ||
+        req.url.startsWith('/balance') ||
+        req.url.startsWith('/orders') ||
+        req.url.startsWith('/logs') ||
+        req.url.startsWith('/lab') ||
+        req.url.startsWith('/proposals') ||
+        req.url.startsWith('/notifications') ||
+        req.url.startsWith('/audit') ||
+        req.url.startsWith('/cron'))
+    ) {
+      req.url = `/api${req.url}`;
+    }
+    void ensureBotInitializedOnce();
+    next();
   });
-  botEngine.attachSocketServer(io);
 
   // Public & Authenticated Health Check Routes (/health and /api/health)
   app.use('/health', healthRouter);
@@ -83,8 +111,35 @@ export async function startBotServer(): Promise<http.Server> {
   app.use('/api/notifications', notificationsRouter);
   app.use('/api/audit', auditRouter);
 
+  return app;
+}
+
+export async function startBotServer(): Promise<http.Server> {
+  if (activeServer) {
+    return activeServer;
+  }
+
+  const app = createApiApp();
+  const server = http.createServer(app);
+  activeServer = server;
+
+  const corsOriginHandler = (
+    _origin: string | undefined,
+    callback: (err: Error | null, allow?: boolean) => void
+  ) => {
+    callback(null, true);
+  };
+
+  // Socket.io Real-time Server attached to the HTTP server (for Render / Node / Dev)
+  const io = new SocketIOServer(server, {
+    cors: {
+      origin: corsOriginHandler,
+      credentials: true,
+    },
+  });
+  botEngine.attachSocketServer(io);
+
   // Determine whether to serve built static assets (dist/) or Vite dev middleware.
-  // On Render (or when NODE_ENV=production), always serve dist/ if built, even if NODE_ENV=development was copied from .env.example.
   const distCandidates = [
     path.resolve(process.cwd(), 'dist'),
     path.resolve(process.cwd(), '..', 'dist'),
@@ -122,21 +177,7 @@ export async function startBotServer(): Promise<http.Server> {
         autoStartOnBoot ? 'ENABLED' : 'DISABLED'
       }`
     );
-
-    // Seed default operator user and run 100% Autonomous Auto-Resume (RUNNING) reconciliation asynchronously
-    // so the HTTP port is available immediately without blocking on external OKX/Telegram network timeouts.
-    void (async () => {
-      try {
-        await ensureDefaultUserSeeded();
-        await botEngine.initializeAndReconcile(
-          DEFAULT_OPERATOR_ID,
-          DEFAULT_OPERATOR_EMAIL,
-          autoStartOnBoot
-        );
-      } catch (err) {
-        console.error('[BOT] Startup initialization error:', (err as Error).message);
-      }
-    })();
+    void ensureBotInitializedOnce();
   });
 
   // Graceful Shutdown Handler (SIGTERM & SIGINT with 10s timeout)
@@ -164,5 +205,7 @@ export async function startBotServer(): Promise<http.Server> {
   return server;
 }
 
-void startBotServer();
+if (!process.env.VERCEL) {
+  void startBotServer();
+}
 

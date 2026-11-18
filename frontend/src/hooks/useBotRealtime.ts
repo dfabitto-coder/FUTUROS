@@ -29,10 +29,16 @@ export function useBotRealtime(isAuthenticated: boolean) {
 
     void refreshSnapshot();
 
+    // Poll snapshot every 15s so Serverless deployments (Vercel) stay updated in real time
+    const pollTimer = window.setInterval(() => {
+      void refreshSnapshot();
+    }, 15000);
+
     const socket: Socket = io(window.location.origin, {
       transports: ['websocket', 'polling'],
       reconnection: true,
-      reconnectionDelay: 1500,
+      reconnectionAttempts: 2,
+      reconnectionDelay: 3000,
     });
 
     socket.on('connect', () => {
@@ -40,6 +46,10 @@ export function useBotRealtime(isAuthenticated: boolean) {
     });
 
     socket.on('disconnect', () => {
+      setSocketConnected(false);
+    });
+
+    socket.on('connect_error', () => {
       setSocketConnected(false);
     });
 
@@ -64,6 +74,7 @@ export function useBotRealtime(isAuthenticated: boolean) {
     });
 
     return () => {
+      window.clearInterval(pollTimer);
       socket.disconnect();
     };
   }, [isAuthenticated, refreshSnapshot]);
