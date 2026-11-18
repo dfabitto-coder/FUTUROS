@@ -48,7 +48,6 @@ export class BotEngine {
   private lastError: string | null = null;
   private lastReconcileTs = 0;
   private lastStrategySwitchTs = 0;
-  private monitorInterval: NodeJS.Timeout | null = null;
   private isShuttingDown = false;
 
   public attachSocketServer(io: SocketIOServer): void {
@@ -122,22 +121,16 @@ export class BotEngine {
       }
     }
 
-    // Start OKX WebSocket listener immediately
+    // Start OKX stream state tracker (no background setInterval loops for Serverless compatibility)
     okxWs.removeAllListeners('candle');
     okxWs.on('candle', ({ instId, candle }: { instId: string; timeframe: string; candle: Candle }) => {
       void this.onCandleTick(instId, candle);
     });
     okxWs.start(this.mode, this.watchlist, this.config.executionTimeframe);
 
-    // Start periodic health / kill-switch / cooldown monitor (every 5s)
-    if (this.monitorInterval) clearInterval(this.monitorInterval);
-    this.monitorInterval = setInterval(() => {
-      void this.periodicRiskAndHealthCheck();
-    }, 5000);
-
     await this.persistState();
 
-    // Run OKX position reconciliation, candle pre-warming, and startup Telegram notification in background
+    // Run initial OKX position reconciliation, candle pre-warming, and startup Telegram notification
     void (async () => {
       try {
         await this.reconcilePositionsWithOkx();
@@ -163,6 +156,162 @@ export class BotEngine {
         // Ignore background warmup errors
       }
     })();
+  }
+
+  /**
+   * Serverless Cron Tick Execution (`GET /api/cron/tick?token=TU_CRON_SECRET`):
+   * Invoked every 1 or 5 minutes by an external Cron service (e.g. cron-job.org).
+   * 1. Rehydrates state & config from Upstash (auto-starts if autonomousMode is enabled).
+   * 2. Evaluates current closed candles across watchlist and manages open positions (SL/TP/Trailing).
+   * 3. Executes order on OKX if a signal is triggered.
+   * 4. Executes Kill Switches (`periodicRiskAndHealthCheck`).
+   * 5. Returns `{ status: "ok", action: "hold" | "traded" }` immediately.
+   */
+  public async executeCronTick(): Promise<{
+    status: 'ok';
+    action: 'hold' | 'traded';
+    details: string;
+    state: BotState;
+    mode: TradingMode;
+    evaluatedPairs: string[];
+    timestamp: number;
+  }> {
+    // 1. Rehydrate state, user preferences, and watchlist from Upstash Redis
+    const user = await upstash.getUserById(this.activeUserId);
+    if (user?.preferences) {
+      this.config = { ...DEFAULT_STRATEGY_CONFIG, ...user.preferences };
+    }
+    this.watchlist = await upstash.getWatchlist(this.activeUserId);
+    if (this.watchlist.length > 0 && !this.watchlist.includes(this.activeInstId)) {
+      this.activeInstId = this.watchlist[0];
+    }
+
+    const saved = await upstash.getBotState();
+    const autoStartOnBoot =
+      process.env.AUTO_START_ON_BOOT !== 'false' && this.config.autonomousMode !== false;
+
+    if (saved) {
+      this.mode = saved.mode || this.mode || 'demo';
+      this.killReason = saved.killReason;
+      this.cooldownUntil = saved.cooldownUntil;
+      this.consecutiveLosses = saved.consecutiveLosses || 0;
+      this.lastTransitionTs = saved.lastTransition || this.lastTransitionTs;
+      this.lastActivationTs = saved.lastActivation || this.lastActivationTs;
+      this.lastProcessedCandleTs = saved.lastProcessedCandleTs || this.lastProcessedCandleTs;
+      this.activeInstId = saved.activeInstId || this.activeInstId;
+      positionManager.setInitialPositions(saved.openPositions || []);
+
+      if (saved.state === 'RUNNING' || (autoStartOnBoot && saved.state !== 'KILLED' && saved.state !== 'STOPPED')) {
+        this.state = 'RUNNING';
+        this.lastActivationTs = this.lastActivationTs || Date.now();
+      } else {
+        this.state = saved.state;
+      }
+    } else if (autoStartOnBoot && this.state !== 'KILLED') {
+      this.state = 'RUNNING';
+      this.lastActivationTs = this.lastActivationTs || Date.now();
+    }
+
+    okxWs.markHeartbeat();
+
+    // Reconcile open positions with OKX
+    await this.reconcilePositionsWithOkx();
+
+    let traded = false;
+    const actionDetails: string[] = [];
+
+    // 2. Fetch latest closed candles and evaluate positions + strategy signals
+    if (this.state === 'RUNNING' || this.state === 'PAUSED') {
+      const latestCandles = await okxWs.pollLatestCandlesOnce(
+        this.watchlist,
+        this.config.executionTimeframe
+      );
+
+      for (const instId of this.watchlist) {
+        const candles = await strategyEngine.ensurePairInitialized(
+          instId,
+          this.config.executionTimeframe,
+          this.config.confirmationTimeframe
+        );
+        const latestCandle =
+          latestCandles.get(instId) ||
+          (candles.length > 0 ? candles[candles.length - 1] : null);
+
+        if (!latestCandle) continue;
+
+        strategyEngine.ingestCandle(instId, latestCandle);
+        this.lastProcessedCandleTs = Date.now();
+
+        // Evaluate open positions for SL/TP/Break-Even/Trailing Stop
+        const tickRes = await positionManager.evaluatePriceTick({
+          userId: this.activeUserId,
+          instId,
+          markPx: latestCandle.c,
+          config: this.config,
+        });
+
+        for (const stopLog of tickRes.updatedStopLogs) {
+          await this.log('INFO', 'PositionManager', stopLog);
+        }
+
+        for (const closed of tickRes.closedEvents) {
+          traded = true;
+          actionDetails.push(`${closed.position.instId} cerrado (${closed.reason})`);
+          if (closed.pnlUsdt < 0) {
+            this.consecutiveLosses += 1;
+          } else {
+            this.consecutiveLosses = 0;
+          }
+          await this.log(
+            closed.pnlUsdt >= 0 ? 'SIGNAL' : 'WARN',
+            'PositionManager',
+            `${closed.reason}: ${closed.position.instId} (${closed.position.side.toUpperCase()}) cerrado @ ${
+              closed.exitPx
+            } | P&L: ${closed.pnlUsdt >= 0 ? '+' : ''}${closed.pnlUsdt} USDT (${closed.pnlPercent}%)`
+          );
+          await telegramNotifier.notify(
+            this.activeUserId,
+            'tradeClose',
+            `Posición Cerrada (${closed.position.instId})`,
+            `Par: ${closed.position.instId}\nLado: ${closed.position.side.toUpperCase()}\nMotivo: ${
+              closed.reason
+            }\nPrecio Salida: ${closed.exitPx}\nP&L Realizado: ${
+              closed.pnlUsdt >= 0 ? '+' : ''
+            }${closed.pnlUsdt} USDT (${closed.pnlPercent >= 0 ? '+' : ''}${closed.pnlPercent}%)`
+          );
+        }
+
+        // 3. Evaluate entry/exit strategy signals on closed candle when RUNNING
+        if (this.state === 'RUNNING') {
+          const evalRes = await this.evaluateAndExecuteOnClosedCandle(instId, latestCandle.ts);
+          if (evalRes.executed) {
+            traded = true;
+            actionDetails.push(`${instId}: ${evalRes.message}`);
+          }
+        }
+      }
+    }
+
+    // 4. Execute Kill Switches & Cooldown checks
+    this.lastReconcileTs = Date.now();
+    await this.periodicRiskAndHealthCheck();
+
+    // 5. Persist state & broadcast
+    await this.persistState();
+    this.broadcastSnapshot();
+
+    return {
+      status: 'ok',
+      action: traded ? 'traded' : 'hold',
+      details:
+        actionDetails.length > 0
+          ? actionDetails.join(' | ')
+          : `Tick evaluado en ${this.watchlist.length} pares (${this.state}). Sin nuevas operaciones.`,
+      state: this.state,
+      mode: this.mode,
+      evaluatedPairs: this.watchlist,
+      timestamp: Date.now(),
+    };
   }
 
   private async reconcilePositionsWithOkx(): Promise<void> {
@@ -1272,11 +1421,6 @@ export class BotEngine {
   public async gracefulShutdown(signalName: string): Promise<void> {
     if (this.isShuttingDown) return;
     this.isShuttingDown = true;
-
-    if (this.monitorInterval) {
-      clearInterval(this.monitorInterval);
-      this.monitorInterval = null;
-    }
 
     await this.recordAudit(
       this.activeUserId,

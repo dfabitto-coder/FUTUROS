@@ -22,6 +22,8 @@ import { proposalsRouter } from './routes/proposals.ts';
 import { notificationsRouter } from './routes/notifications.ts';
 import { auditRouter } from './routes/audit.ts';
 import { healthRouter } from './routes/health.ts';
+import { credentialsRouter } from './routes/credentials.ts';
+import { cronRouter } from './routes/cron.ts';
 
 let activeServer: http.Server | null = null;
 
@@ -47,7 +49,7 @@ export async function startBotServer(): Promise<http.Server> {
       origin: corsOriginHandler,
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'x-cron-secret'],
     })
   );
   app.use(express.json({ limit: '1mb' }));
@@ -66,8 +68,12 @@ export async function startBotServer(): Promise<http.Server> {
   app.use('/health', healthRouter);
   app.use('/api/health', healthRouter);
 
+  // Public Serverless Cron Endpoint (Protected by CRON_SECRET token)
+  app.use('/api/cron', cronRouter);
+
   // Private & Auth API Routes
   app.use('/api/auth', authRouter);
+  app.use('/api/credentials', credentialsRouter);
   app.use('/api/bot', botRouter);
   app.use('/api/balance', balanceRouter);
   app.use('/api/orders', ordersRouter);

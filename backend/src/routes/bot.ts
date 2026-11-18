@@ -119,7 +119,7 @@ botRouter.get('/credentials-status', async (req: AuthenticatedRequest, res: Resp
   res.json(status);
 });
 
-botRouter.put('/credentials', controlLimiter, async (req: AuthenticatedRequest, res: Response) => {
+const handleSaveBotCredentials = async (req: AuthenticatedRequest, res: Response) => {
   const { mode, apiKey, secretKey, passphrase } = req.body as {
     mode: TradingMode;
     apiKey: string;
@@ -145,7 +145,10 @@ botRouter.put('/credentials', controlLimiter, async (req: AuthenticatedRequest, 
     message: `Credenciales OKX (${mode.toUpperCase()}) cifradas con AES-256-GCM y guardadas en Upstash.`,
     status,
   });
-});
+};
+
+botRouter.put('/credentials', controlLimiter, handleSaveBotCredentials);
+botRouter.post('/credentials', controlLimiter, handleSaveBotCredentials);
 
 botRouter.post('/evaluate-now', controlLimiter, async (req: AuthenticatedRequest, res: Response) => {
   const { instId } = req.body as { instId?: string };

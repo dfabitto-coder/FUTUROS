@@ -45,6 +45,12 @@ export const NotificationsPage: React.FC = () => {
     setFeedback(null);
     setIsErrorFeedback(false);
     try {
+      if (botToken.trim() || chatId.trim()) {
+        await botApi.saveCredentials({
+          botToken: botToken.trim() || undefined,
+          chatId: chatId.trim() || undefined,
+        });
+      }
       const res = await botApi.saveTelegramConfig({
         botToken: botToken.trim() || undefined,
         chatId: chatId.trim() || undefined,
@@ -67,6 +73,12 @@ export const NotificationsPage: React.FC = () => {
     setFeedback(null);
     setIsErrorFeedback(false);
     try {
+      if (botToken.trim() || chatId.trim()) {
+        await botApi.saveCredentials({
+          botToken: botToken.trim() || undefined,
+          chatId: chatId.trim() || undefined,
+        });
+      }
       const res = await botApi.testTelegram({
         botToken: botToken.trim() || undefined,
         chatId: chatId.trim() || undefined,
@@ -154,12 +166,21 @@ export const NotificationsPage: React.FC = () => {
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-4">
           <div>
-            <h2 className="text-base font-semibold text-slate-100 flex items-center gap-2">
+            <h2 className="text-base font-semibold text-slate-100 flex flex-wrap items-center gap-2">
               <Bell className="h-4 w-4 text-emerald-400" />
-              Notificaciones a Telegram (Cifrado AES-256-GCM en Upstash)
+              <span>Notificaciones a Telegram (Cifrado AES-256-GCM en Upstash)</span>
+              <span
+                className={`px-2 py-0.5 text-[11px] font-mono rounded border ${
+                  configured
+                    ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-300'
+                    : 'border-rose-500/40 bg-rose-950/30 text-rose-300'
+                }`}
+              >
+                {configured ? '✅ Telegram Conectado (Guardado en Upstash)' : '❌ Faltan credenciales'}
+              </span>
             </h2>
-            <p className="text-xs text-slate-400">
-              Clave Redis: <code className="font-mono">telegram:global</code> · Sincronizado entre todos los entornos.
+            <p className="text-xs text-slate-400 mt-0.5">
+              Clave Redis: <code className="font-mono">telegram:&lt;userId&gt;</code> · Sincronizado entre todos los dispositivos.
             </p>
           </div>
 

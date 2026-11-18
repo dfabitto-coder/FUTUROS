@@ -180,24 +180,54 @@ export const botApi = {
       body: JSON.stringify({ instId }),
     }),
 
-  // Credentials
+  // Credentials (Encrypted AES-256-GCM in Upstash Redis)
   getCredentialsStatus: () =>
     apiRequest<{
+      ok?: boolean;
       demoConfigured: boolean;
       demoMaskedKey: string;
       liveConfigured: boolean;
       liveMaskedKey: string;
-    }>('/api/bot/credentials-status'),
+      telegramConfigured?: boolean;
+      telegramMaskedToken?: string;
+      telegramChatId?: string;
+      cronSecretConfigured?: boolean;
+      cronSecretMasked?: string;
+    }>('/api/credentials/status'),
   saveCredentials: (payload: {
-    mode: TradingMode;
-    apiKey: string;
-    secretKey: string;
-    passphrase: string;
+    mode?: TradingMode;
+    apiKey?: string;
+    secretKey?: string;
+    passphrase?: string;
+    botToken?: string;
+    chatId?: string;
+    cronSecret?: string;
   }) =>
-    apiRequest<{ ok: boolean; message: string }>('/api/bot/credentials', {
-      method: 'PUT',
+    apiRequest<{
+      ok: boolean;
+      message: string;
+      status?: {
+        demoConfigured: boolean;
+        demoMaskedKey: string;
+        liveConfigured: boolean;
+        liveMaskedKey: string;
+        telegramConfigured?: boolean;
+        cronSecretConfigured?: boolean;
+        cronSecretMasked?: string;
+      };
+    }>('/api/credentials', {
+      method: 'POST',
       body: JSON.stringify(payload),
     }),
+  triggerCronTick: (token: string) =>
+    apiRequest<{
+      status: 'ok' | 'error';
+      action: 'hold' | 'traded';
+      state?: string;
+      mode?: string;
+      details?: string;
+      error?: string;
+    }>(`/api/cron/tick?token=${encodeURIComponent(token)}`),
 
   // Orders & Positions
   getOrders: () =>

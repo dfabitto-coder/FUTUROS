@@ -81,6 +81,8 @@ export default function App() {
       setAuthChecked(true);
       return;
     }
+    // Verify session and check persisted Upstash credential status immediately on app startup
+    void botApi.getCredentialsStatus().catch(() => {});
     botApi
       .me()
       .then((res) => {

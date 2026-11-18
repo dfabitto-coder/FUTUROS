@@ -219,23 +219,29 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
             setActiveJobId(null);
             setIsErrorFeedback(false);
 
-            const payload = (job.report || job.result) as unknown;
+            const payload = (job?.report ?? job?.result) as unknown;
 
-            if (expectedType === 'grid-search' && payload) {
+            if (expectedType === 'grid-search' && payload && typeof payload === 'object') {
               const report = payload as GridSearchReportPayload;
               setOptReport(report);
+              const totalTested = report?.totalCombinationsTested ?? 0;
+              const qualified = report?.qualifiedCount ?? 0;
               setFeedback(
-                `Grid Search finalizado: ${report.totalCombinationsTested} combinaciones (máx 500), ${report.qualifiedCount} calificadas con >= ${minTrades} trades.`
+                `Grid Search finalizado: ${totalTested} combinaciones (máx 500), ${qualified} calificadas con >= ${minTrades} trades.`
               );
-            } else if (expectedType === 'walk-forward' && payload) {
+            } else if (expectedType === 'walk-forward' && payload && typeof payload === 'object') {
               const report = payload as WalkForwardReportPayload;
               setWfReport(report);
+              const eff = report?.efficiencyRatioPercent ?? 0;
+              const verdict = report?.verdict ?? 'RECHAZADO';
               setFeedback(
-                `Walk-Forward completado: Eficiencia Out-of-Sample = ${report.efficiencyRatioPercent}% (Veredicto: ${report.verdict}).`
+                `Walk-Forward completado: Eficiencia Out-of-Sample = ${eff}% (Veredicto: ${verdict}).`
               );
+            } else {
+              setFeedback('Cálculo completado en segundo plano.');
             }
 
-            if (job.proposals && Array.isArray(job.proposals)) {
+            if (job?.proposals && Array.isArray(job.proposals)) {
               setProposals(job.proposals);
             } else {
               await loadProposals();
@@ -287,12 +293,14 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
         candlesCount,
         riskProfile: selectedRiskProfile,
       });
-      setBtResult({ ...res.result, riskProfile: res.riskProfile || selectedRiskProfile });
-      const label =
-        RISK_PROFILE_OPTIONS.find((o) => o.id === selectedRiskProfile)?.label || selectedRiskProfile;
-      setFeedback(
-        `Backtest completado con perfil [${label}] (${res.result.candlesCount} velas desde ${res.result.storageSource}).`
-      );
+      if (res?.result) {
+        setBtResult({ ...res.result, riskProfile: res.riskProfile || selectedRiskProfile });
+        const label =
+          RISK_PROFILE_OPTIONS.find((o) => o.id === selectedRiskProfile)?.label || selectedRiskProfile;
+        setFeedback(
+          `Backtest completado con perfil [${label}] (${res.result?.candlesCount ?? candlesCount} velas desde ${res.result?.storageSource ?? 'OKX'}).`
+        );
+      }
     } catch (err) {
       setIsErrorFeedback(true);
       setFeedback(formatLabError(err));
@@ -311,12 +319,14 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
         timeframe,
         candlesCount,
       });
-      setProfileComparison(res);
-      const bestLabel =
-        RISK_PROFILE_OPTIONS.find((o) => o.id === res.bestProfile)?.label || res.bestProfile;
-      setFeedback(
-        `Comparativa completada: El perfil más rentable históricamente en ${res.instId} (${res.timeframe}) es [${bestLabel}].`
-      );
+      if (res) {
+        setProfileComparison(res);
+        const bestLabel =
+          RISK_PROFILE_OPTIONS.find((o) => o.id === res.bestProfile)?.label || res.bestProfile;
+        setFeedback(
+          `Comparativa completada: El perfil más rentable históricamente en ${res.instId} (${res.timeframe}) es [${bestLabel}].`
+        );
+      }
     } catch (err) {
       setIsErrorFeedback(true);
       setFeedback(formatLabError(err));
@@ -348,8 +358,12 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
     setJobStage('Iniciando Grid Search en segundo plano...');
     try {
       const res = await botApi.startGridSearchJob(selectedPair, minTrades);
-      setActiveJobId(res.jobId);
-      pollBackgroundJob(res.jobId, 'grid-search', 0);
+      if (res?.jobId) {
+        setActiveJobId(res.jobId);
+        pollBackgroundJob(res.jobId, 'grid-search', 0);
+      } else {
+        setRunningMode(null);
+      }
     } catch (err) {
       setRunningMode(null);
       setActiveJobId(null);
@@ -367,8 +381,12 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
     setJobStage('Iniciando validación Walk-Forward (70/30) en segundo plano...');
     try {
       const res = await botApi.startWalkForwardJob(selectedPair, inSampleRatio);
-      setActiveJobId(res.jobId);
-      pollBackgroundJob(res.jobId, 'walk-forward', 0);
+      if (res?.jobId) {
+        setActiveJobId(res.jobId);
+        pollBackgroundJob(res.jobId, 'walk-forward', 0);
+      } else {
+        setRunningMode(null);
+      }
     } catch (err) {
       setRunningMode(null);
       setActiveJobId(null);
@@ -492,7 +510,7 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
               onChange={(e) => setSelectedPair(e.target.value)}
               className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
             >
-              {status.watchlist.map((inst) => (
+              {(status?.watchlist ?? []).map((inst) => (
                 <option key={inst} value={inst}>
                   {inst}
                 </option>
@@ -593,13 +611,13 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
       </div>
 
       {/* Risk Profile Historical Comparison Table */}
-      {profileComparison && (
+      {profileComparison && Array.isArray(profileComparison.comparisons) && (
         <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 space-y-4 min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
             <div>
               <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
                 <Trophy className="h-4 w-4 text-amber-400" />
-                Comparativa Histórica de Perfiles ({profileComparison.instId} · {profileComparison.timeframe} · {profileComparison.candlesCount} velas)
+                Comparativa Histórica de Perfiles ({profileComparison.instId} · {profileComparison.timeframe} · {profileComparison.candlesCount ?? 0} velas)
               </h3>
               <p className="text-xs text-slate-400">
                 Compara el rendimiento histórico de los 3 perfiles antes de activarlos en vivo.
@@ -621,7 +639,7 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
-                {profileComparison.comparisons.map((item) => {
+                {(profileComparison?.comparisons ?? []).map((item) => {
                   const isBest = item.profile === profileComparison.bestProfile;
                   const isCurrentlyLive = resolveActiveRiskProfile(config) === item.profile;
                   return (
@@ -638,26 +656,26 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
                         )}
                       </td>
                       <td className="py-3 px-3 text-slate-300 whitespace-nowrap">
-                        {item.params.riskPercent}% · Max {item.params.maxTotalOpenPositions} · SL{' '}
-                        {item.params.stopLossPercent}% · TP {item.params.takeProfitPercent}%
+                        {item.params?.riskPercent ?? 0}% · Max {item.params?.maxTotalOpenPositions ?? 1} · SL{' '}
+                        {item.params?.stopLossPercent ?? 0}% · TP {item.params?.takeProfitPercent ?? 0}%
                       </td>
                       <td className="py-3 px-3 text-right font-semibold text-slate-100">
-                        {item.metrics.profitFactor.toFixed(2)}
+                        {(item.metrics?.profitFactor ?? 0).toFixed(2)}
                       </td>
                       <td className="py-3 px-3 text-right text-slate-200">
-                        {item.metrics.winratePercent.toFixed(1)}% ({item.metrics.totalTrades}t)
+                        {(item.metrics?.winratePercent ?? 0).toFixed(1)}% ({item.metrics?.totalTrades ?? 0}t)
                       </td>
                       <td className="py-3 px-3 text-right text-rose-400">
-                        -{item.metrics.maxDrawdownPercent.toFixed(2)}%
+                        -{(item.metrics?.maxDrawdownPercent ?? 0).toFixed(2)}%
                       </td>
                       <td
                         className={`py-3 px-3 text-right font-bold ${
-                          item.metrics.netPnlPercent >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                          (item.metrics?.netPnlPercent ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
                         }`}
                       >
-                        {item.metrics.netPnlPercent >= 0 ? '+' : ''}
-                        {item.metrics.netPnlPercent.toFixed(2)}% ({item.metrics.netPnlUsdt >= 0 ? '+' : ''}
-                        {item.metrics.netPnlUsdt.toFixed(2)} USDT)
+                        {(item.metrics?.netPnlPercent ?? 0) >= 0 ? '+' : ''}
+                        {(item.metrics?.netPnlPercent ?? 0).toFixed(2)}% ({(item.metrics?.netPnlUsdt ?? 0) >= 0 ? '+' : ''}
+                        {(item.metrics?.netPnlUsdt ?? 0).toFixed(2)} USDT)
                       </td>
                       <td className="py-3 pl-3 text-right whitespace-nowrap">
                         {isCurrentlyLive ? (
@@ -688,13 +706,13 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
         <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
             <h3 className="text-sm font-semibold text-slate-100">
-              Resultado del Backtest ({btResult.instId} · {btResult.timeframe} · {btResult.candlesCount} velas · Perfil:{' '}
+              Resultado del Backtest ({btResult.instId} · {btResult.timeframe} · {btResult.candlesCount ?? 0} velas · Perfil:{' '}
               {(btResult.riskProfile || selectedRiskProfile).toUpperCase()})
             </h3>
             <span className="text-xs font-mono text-slate-400">
-              Fuente: {btResult.storageSource} · Régimen: {btResult.metrics.regimeDetected} · Comisiones:{' '}
-              {(btResult.metrics.totalFeesUsdt ?? 0).toFixed(2)} USDT ({btResult.metrics.feeRatePercent ?? 0.05}%/lado) · Slippage:{' '}
-              {(btResult.metrics.totalSlippageUsdt ?? 0).toFixed(2)} USDT ({btResult.metrics.slippageRatePercent ?? 0.03}%/lado)
+              Fuente: {btResult.storageSource} · Régimen: {btResult.metrics?.regimeDetected ?? 'RANGING'} · Comisiones:{' '}
+              {(btResult.metrics?.totalFeesUsdt ?? 0).toFixed(2)} USDT ({btResult.metrics?.feeRatePercent ?? 0.05}%/lado) · Slippage:{' '}
+              {(btResult.metrics?.totalSlippageUsdt ?? 0).toFixed(2)} USDT ({btResult.metrics?.slippageRatePercent ?? 0.03}%/lado)
             </span>
           </div>
 
@@ -702,42 +720,42 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
             <div className="p-3 rounded border border-slate-800 bg-[#0B0F17]">
               <div className="text-slate-400 font-sans">Profit Factor</div>
               <div className="mt-1 text-base font-bold text-slate-100">
-                {btResult.metrics.profitFactor.toFixed(2)}
+                {(btResult.metrics?.profitFactor ?? 0).toFixed(2)}
               </div>
             </div>
             <div className="p-3 rounded border border-slate-800 bg-[#0B0F17]">
               <div className="text-slate-400 font-sans">Retorno Neto</div>
               <div
                 className={`mt-1 text-base font-bold ${
-                  btResult.metrics.netPnlPercent >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  (btResult.metrics?.netPnlPercent ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
                 }`}
               >
-                {btResult.metrics.netPnlPercent >= 0 ? '+' : ''}
-                {btResult.metrics.netPnlPercent.toFixed(2)}%
+                {(btResult.metrics?.netPnlPercent ?? 0) >= 0 ? '+' : ''}
+                {(btResult.metrics?.netPnlPercent ?? 0).toFixed(2)}%
               </div>
             </div>
             <div className="p-3 rounded border border-slate-800 bg-[#0B0F17]">
               <div className="text-slate-400 font-sans">Winrate</div>
               <div className="mt-1 text-base font-bold text-slate-100">
-                {btResult.metrics.winratePercent.toFixed(1)}%
+                {(btResult.metrics?.winratePercent ?? 0).toFixed(1)}%
               </div>
             </div>
             <div className="p-3 rounded border border-slate-800 bg-[#0B0F17]">
               <div className="text-slate-400 font-sans">Max Drawdown</div>
               <div className="mt-1 text-base font-bold text-rose-400">
-                -{btResult.metrics.maxDrawdownPercent.toFixed(2)}%
+                -{(btResult.metrics?.maxDrawdownPercent ?? 0).toFixed(2)}%
               </div>
             </div>
             <div className="p-3 rounded border border-slate-800 bg-[#0B0F17]">
               <div className="text-slate-400 font-sans">Sharpe Ratio</div>
               <div className="mt-1 text-base font-bold text-slate-100">
-                {btResult.metrics.sharpeRatio.toFixed(2)}
+                {(btResult.metrics?.sharpeRatio ?? 0).toFixed(2)}
               </div>
             </div>
             <div className="p-3 rounded border border-slate-800 bg-[#0B0F17]">
               <div className="text-slate-400 font-sans">Trades Simulados</div>
               <div className="mt-1 text-base font-bold text-slate-100">
-                {btResult.metrics.totalTrades} ({btResult.metrics.winningTrades}W / {btResult.metrics.losingTrades}L)
+                {btResult.metrics?.totalTrades ?? 0} ({btResult.metrics?.winningTrades ?? 0}W / {btResult.metrics?.losingTrades ?? 0}L)
               </div>
             </div>
           </div>
@@ -753,42 +771,42 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
             </h3>
             <span
               className={`text-xs font-mono font-bold ${
-                wfReport.verdict === 'PASA' ? 'text-emerald-400' : 'text-rose-400'
+                wfReport?.verdict === 'PASA' ? 'text-emerald-400' : 'text-rose-400'
               }`}
             >
-              VEREDICTO: {wfReport.verdict} (Eficiencia OOS/IS: {wfReport.efficiencyRatioPercent}%)
+              VEREDICTO: {wfReport?.verdict ?? 'RECHAZADO'} (Eficiencia OOS/IS: {wfReport?.efficiencyRatioPercent ?? 0}%)
             </span>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-mono tabular-nums">
             <div className="p-4 rounded border border-slate-800 bg-[#0B0F17] space-y-1.5">
               <div className="text-slate-300 font-sans font-semibold">
-                In-Sample ({wfReport.inSampleCandles} velas — Optimización)
+                In-Sample ({wfReport?.inSampleCandles ?? 0} velas — Optimización)
               </div>
-              <div>Profit Factor: {wfReport.inSampleMetrics.profitFactor.toFixed(2)}</div>
-              <div>Retorno: {wfReport.inSampleMetrics.netPnlPercent.toFixed(2)}%</div>
-              <div>Winrate: {wfReport.inSampleMetrics.winratePercent.toFixed(1)}%</div>
-              <div>Max Drawdown: -{wfReport.inSampleMetrics.maxDrawdownPercent.toFixed(2)}%</div>
+              <div>Profit Factor: {(wfReport?.inSampleMetrics?.profitFactor ?? 0).toFixed(2)}</div>
+              <div>Retorno: {(wfReport?.inSampleMetrics?.netPnlPercent ?? 0).toFixed(2)}%</div>
+              <div>Winrate: {(wfReport?.inSampleMetrics?.winratePercent ?? 0).toFixed(1)}%</div>
+              <div>Max Drawdown: -{(wfReport?.inSampleMetrics?.maxDrawdownPercent ?? 0).toFixed(2)}%</div>
             </div>
 
             <div className="p-4 rounded border border-slate-800 bg-[#0B0F17] space-y-1.5">
               <div className="text-slate-300 font-sans font-semibold">
-                Out-Of-Sample ({wfReport.outOfSampleCandles} velas — Validación Ciega)
+                Out-Of-Sample ({wfReport?.outOfSampleCandles ?? 0} velas — Validación Ciega)
               </div>
-              <div>Profit Factor: {wfReport.outOfSampleMetrics.profitFactor.toFixed(2)}</div>
-              <div>Retorno: {wfReport.outOfSampleMetrics.netPnlPercent.toFixed(2)}%</div>
-              <div>Winrate: {wfReport.outOfSampleMetrics.winratePercent.toFixed(1)}%</div>
-              <div>Max Drawdown: -{wfReport.outOfSampleMetrics.maxDrawdownPercent.toFixed(2)}%</div>
+              <div>Profit Factor: {(wfReport?.outOfSampleMetrics?.profitFactor ?? 0).toFixed(2)}</div>
+              <div>Retorno: {(wfReport?.outOfSampleMetrics?.netPnlPercent ?? 0).toFixed(2)}%</div>
+              <div>Winrate: {(wfReport?.outOfSampleMetrics?.winratePercent ?? 0).toFixed(1)}%</div>
+              <div>Max Drawdown: -{(wfReport?.outOfSampleMetrics?.maxDrawdownPercent ?? 0).toFixed(2)}%</div>
             </div>
           </div>
         </div>
       )}
 
       {/* Grid Search Top Candidates Table */}
-      {optReport && optReport.topCandidates.length > 0 && (
+      {optReport && (optReport?.topCandidates ?? []).length > 0 && (
         <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 min-w-0">
           <h3 className="text-sm font-semibold text-slate-100 pb-3 border-b border-slate-800">
-            Top Combinaciones del Grid Search ({optReport.totalCombinationsTested} probadas)
+            Top Combinaciones del Grid Search ({optReport?.totalCombinationsTested ?? 0} probadas)
           </h3>
           <div className="mt-3 overflow-x-auto w-full">
             <table className="w-full min-w-[600px] text-left border-collapse text-xs font-mono tabular-nums">
@@ -804,33 +822,33 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
-                {optReport.topCandidates.map((c, idx) => (
+                {(optReport?.topCandidates ?? []).map((c, idx) => (
                   <tr key={idx} className="hover:bg-slate-800/30">
                     <td className="py-2.5 pr-3 text-slate-100">
-                      EMA({c.emaFast}) / EMA({c.emaSlow})
+                      EMA({c?.emaFast ?? 20}) / EMA({c?.emaSlow ?? 50})
                     </td>
                     <td className="py-2.5 px-3 text-right text-slate-300">
-                      {c.stopLossPercent}% / {c.takeProfitPercent}%
+                      {c?.stopLossPercent ?? 1.5}% / {c?.takeProfitPercent ?? 3.0}%
                     </td>
                     <td className="py-2.5 px-3 text-right font-semibold text-emerald-400">
-                      {c.profitFactor.toFixed(2)}
+                      {(c?.profitFactor ?? 0).toFixed(2)}
                     </td>
                     <td className="py-2.5 px-3 text-right text-slate-200">
-                      {c.sharpeRatio.toFixed(2)}
+                      {(c?.sharpeRatio ?? 0).toFixed(2)}
                     </td>
                     <td className="py-2.5 px-3 text-right text-slate-200">
-                      {c.winratePercent.toFixed(1)}% ({c.totalTrades}t)
+                      {(c?.winratePercent ?? 0).toFixed(1)}% ({c?.totalTrades ?? 0}t)
                     </td>
                     <td className="py-2.5 px-3 text-right text-rose-400">
-                      -{c.maxDrawdownPercent.toFixed(2)}%
+                      -{(c?.maxDrawdownPercent ?? 0).toFixed(2)}%
                     </td>
                     <td
                       className={`py-2.5 pl-3 text-right font-semibold ${
-                        c.netPnlPercent >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                        (c?.netPnlPercent ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
                       }`}
                     >
-                      {c.netPnlPercent >= 0 ? '+' : ''}
-                      {c.netPnlPercent.toFixed(2)}%
+                      {(c?.netPnlPercent ?? 0) >= 0 ? '+' : ''}
+                      {(c?.netPnlPercent ?? 0).toFixed(2)}%
                     </td>
                   </tr>
                 ))}
@@ -851,7 +869,7 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
           </p>
         </div>
 
-        {proposals.length === 0 ? (
+        {(proposals ?? []).length === 0 ? (
           <div className="py-8 text-center text-xs text-slate-400">
             Aún no hay propuestas generadas. Ejecuta Grid Search o Walk-Forward para generar propuestas.
           </div>
@@ -869,12 +887,12 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
-                {proposals.map((p) => (
+                {(proposals ?? []).map((p) => (
                   <tr key={p.id} className="hover:bg-slate-800/30">
                     <td className="py-3 pr-3 font-mono tabular-nums text-slate-200 whitespace-nowrap">
                       <div>{p.id}</div>
                       <div className="text-slate-500">
-                        {new Date(p.createdAt).toLocaleTimeString()}
+                        {p.createdAt ? new Date(p.createdAt).toLocaleTimeString() : '-'}
                       </div>
                     </td>
                     <td className="py-3 px-3 font-mono text-slate-300 whitespace-nowrap">
@@ -886,10 +904,10 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
                     <td className="py-3 px-3 text-slate-300 max-w-md">{p.reason}</td>
                     <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
                       <span className="text-emerald-400 font-semibold">
-                        PF {p.metrics.profitFactor.toFixed(2)}
+                        PF {(p?.metrics?.profitFactor ?? 0).toFixed(2)}
                       </span>{' '}
-                      · {p.metrics.winratePercent.toFixed(1)}% ·{' '}
-                      <span className="text-rose-400">-{p.metrics.maxDrawdownPercent.toFixed(2)}%</span>
+                      · {(p?.metrics?.winratePercent ?? 0).toFixed(1)}% ·{' '}
+                      <span className="text-rose-400">-{(p?.metrics?.maxDrawdownPercent ?? 0).toFixed(2)}%</span>
                     </td>
                     <td className="py-3 px-3 text-center font-mono">
                       <span
@@ -901,7 +919,7 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
                             : 'text-amber-400'
                         }
                       >
-                        {p.status.toUpperCase()}
+                        {(p.status || 'pending').toUpperCase()}
                       </span>
                     </td>
                     <td className="py-3 pl-3 text-right whitespace-nowrap">

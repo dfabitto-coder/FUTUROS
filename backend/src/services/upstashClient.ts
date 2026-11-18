@@ -32,14 +32,19 @@ interface StoredValue {
 const SNAPSHOT_FILE = path.resolve(process.cwd(), '.upstash-redis-store.json');
 
 export class UpstashRedisService {
-  private restUrl: string;
-  private restToken: string;
+  private restUrl = '';
+  private restToken = '';
   private memoryStore: Map<string, StoredValue> = new Map();
   private connected = true;
   private lastPingTs = Date.now();
   private saveTimer: NodeJS.Timeout | null = null;
 
   constructor() {
+    this.refreshEnvConfig();
+    this.loadLocalSnapshot();
+  }
+
+  private refreshEnvConfig(): void {
     const rawUrl = (process.env.UPSTASH_REDIS_REST_URL || '')
       .trim()
       .replace(/^["']|["']$/g, '')
@@ -49,10 +54,10 @@ export class UpstashRedisService {
       .replace(/^["']|["']$/g, '');
     this.restUrl = rawUrl.startsWith('https://') ? rawUrl : '';
     this.restToken = rawToken;
-    this.loadLocalSnapshot();
   }
 
   public isRemoteConfigured(): boolean {
+    this.refreshEnvConfig();
     return Boolean(this.restUrl && this.restToken);
   }
 
@@ -96,43 +101,43 @@ export class UpstashRedisService {
       }
       fs.writeFileSync(SNAPSHOT_FILE, JSON.stringify(obj, null, 2), 'utf8');
     } catch {
-      // Ignore write error in read-only environments
+      // Ignore write error in read-only serverless environments
     }
   }
 
-  private remoteDisabledUntil = 0;
-
   private async execRemote(command: unknown[]): Promise<unknown> {
-    if (!this.isRemoteConfigured() || Date.now() < this.remoteDisabledUntil) return null;
-    try {
-      const res = await fetch(this.restUrl, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${this.restToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(command),
-      });
-      if (!res.ok) {
-        // Temporarily pause remote attempts for 60s and use local persistent store
-        this.remoteDisabledUntil = Date.now() + 60_000;
+    if (!this.isRemoteConfigured()) return null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetch(this.restUrl, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${this.restToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(command),
+        });
+        if (!res.ok) {
+          if (attempt === 0) continue;
+          this.connected = true;
+          return null;
+        }
+        this.connected = true;
+        this.lastPingTs = Date.now();
+        const data = (await res.json()) as { result: unknown };
+        return data.result;
+      } catch {
+        if (attempt === 0) continue;
         this.connected = true;
         return null;
       }
-      this.connected = true;
-      this.lastPingTs = Date.now();
-      const data = (await res.json()) as { result: unknown };
-      return data.result;
-    } catch {
-      this.remoteDisabledUntil = Date.now() + 60_000;
-      this.connected = true;
-      return null;
     }
+    return null;
   }
 
   public async ping(): Promise<{ ok: boolean; mode: 'upstash_remote' | 'upstash_embedded'; latencyMs: number }> {
     const start = Date.now();
-    if (this.isRemoteConfigured() && Date.now() >= this.remoteDisabledUntil) {
+    if (this.isRemoteConfigured()) {
       const res = await this.execRemote(['PING']);
       if (res === 'PONG') {
         return {
@@ -479,19 +484,54 @@ export class UpstashRedisService {
     return null;
   }
 
+  public async saveCronSecret(secret: string): Promise<void> {
+    const cleaned = secret.trim();
+    if (!cleaned) return;
+    await this.hset('config:cron_secret', {
+      secretEnc: encryptSecret(cleaned),
+      updatedAt: String(Date.now()),
+    });
+    this.flushSnapshotSync();
+  }
+
+  public async getCronSecret(): Promise<string> {
+    const envSecret = (process.env.CRON_SECRET || '').trim();
+    const hash = await this.hgetall('config:cron_secret');
+    if (hash?.secretEnc) {
+      const dec = decryptSecret(hash.secretEnc).trim();
+      if (dec) return dec;
+    }
+    return envSecret;
+  }
+
   public async getOkxCredentialsStatus(userId: string): Promise<{
     demoConfigured: boolean;
     demoMaskedKey: string;
     liveConfigured: boolean;
     liveMaskedKey: string;
+    telegramConfigured: boolean;
+    telegramMaskedToken: string;
+    telegramChatId: string;
+    cronSecretConfigured: boolean;
+    cronSecretMasked: string;
   }> {
-    const demo = await this.getDecryptedOkxCredentials(userId, 'demo');
-    const live = await this.getDecryptedOkxCredentials(userId, 'live');
+    const [demo, live, tg, cronSecret] = await Promise.all([
+      this.getDecryptedOkxCredentials(userId, 'demo'),
+      this.getDecryptedOkxCredentials(userId, 'live'),
+      this.getDecryptedTelegramConfig(userId),
+      this.getCronSecret(),
+    ]);
+    const tgConfigured = Boolean(tg.botToken && tg.chatId && isValidTelegramTokenFormat(tg.botToken));
     return {
-      demoConfigured: Boolean(demo?.apiKey),
+      demoConfigured: Boolean(demo?.apiKey && demo?.secretKey && demo?.passphrase),
       demoMaskedKey: demo?.apiKey ? maskCredential(demo.apiKey) : 'No configurada (Requerida para operar en OKX Demo)',
-      liveConfigured: Boolean(live?.apiKey),
+      liveConfigured: Boolean(live?.apiKey && live?.secretKey && live?.passphrase),
       liveMaskedKey: live?.apiKey ? maskCredential(live.apiKey) : 'No configurada',
+      telegramConfigured: tgConfigured,
+      telegramMaskedToken: tg.botToken ? maskCredential(tg.botToken) : 'No configurado',
+      telegramChatId: tg.chatId || '',
+      cronSecretConfigured: Boolean(cronSecret),
+      cronSecretMasked: cronSecret ? maskCredential(cronSecret) : 'No configurado',
     };
   }
 
