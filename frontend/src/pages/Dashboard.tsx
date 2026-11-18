@@ -10,9 +10,9 @@ import {
   Send,
   XCircle,
 } from 'lucide-react';
-import { FullBotSnapshot, MarginMode } from '../types/index.ts';
-import { botApi } from '../api/client.ts';
-import { RiskProfileSelector } from '../components/RiskProfileSelector.tsx';
+import { FullBotSnapshot, MarginMode } from '../types/index';
+import { botApi } from '../api/client';
+import { RiskProfileSelector } from '../components/RiskProfileSelector';
 
 interface Props {
   snapshot: FullBotSnapshot;

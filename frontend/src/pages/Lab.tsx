@@ -10,12 +10,12 @@ import {
   Loader2,
   AlertTriangle,
 } from 'lucide-react';
-import { FullBotSnapshot, RiskProfile, StrategyProposal } from '../types/index.ts';
-import { botApi, NETWORK_CONNECTION_ERROR_MSG } from '../api/client.ts';
+import { FullBotSnapshot, RiskProfile, StrategyProposal } from '../types/index';
+import { botApi, NETWORK_CONNECTION_ERROR_MSG } from '../api/client';
 import {
   RISK_PROFILE_OPTIONS,
   resolveActiveRiskProfile,
-} from '../components/RiskProfileSelector.tsx';
+} from '../components/RiskProfileSelector';
 
 interface Props {
   snapshot: FullBotSnapshot;

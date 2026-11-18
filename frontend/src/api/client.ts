@@ -11,7 +11,7 @@ import {
   StrategyConfig,
   StrategyProposal,
   TradingMode,
-} from '../types/index.ts';
+} from '../types/index';
 
 const TOKEN_STORAGE_KEY = 'bot_okx_session_token';
 const USER_STORAGE_KEY = 'bot_okx_user_profile';
@@ -52,7 +52,17 @@ export function setStoredUser(user: { userId: string; email: string } | null): v
 }
 
 export const NETWORK_CONNECTION_ERROR_MSG =
-  'Error de conexión. Revisa tu internet o intenta de nuevo. Si el servidor de Render estaba dormido, puede tardar unos segundos en despertar';
+  'Error de conexión. Revisa tu internet o intenta de nuevo. Si el servidor estaba dormido, puede tardar unos segundos en despertar';
+
+const BASE_API_PREFIX = '/api';
+
+function resolveRelativeApiUrl(path: string): string {
+  if (path.startsWith('/api/') || path === '/api' || path.startsWith('/health')) {
+    return path;
+  }
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  return `${BASE_API_PREFIX}${cleanPath}`;
+}
 
 async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getStoredSessionToken();
@@ -64,9 +74,11 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
     headers['Authorization'] = `Bearer ${token}`;
   }
 
+  const relativeUrl = resolveRelativeApiUrl(path);
+
   let res: Response;
   try {
-    res = await fetch(path, {
+    res = await fetch(relativeUrl, {
       ...options,
       headers,
       credentials: 'include',

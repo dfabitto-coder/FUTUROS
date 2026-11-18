@@ -1,0 +1,158 @@
+import { Router, Response } from 'express';
+import { AuthenticatedRequest, createRateLimiter, requireAuth } from '../auth/authMiddleware';
+import { botEngine } from '../bot/botEngine';
+import { strategyEngine } from '../bot/strategyEngine';
+import { okxRest } from '../services/okxRest';
+import { upstash } from '../services/upstashClient';
+import { RiskProfile, StrategyConfig, TradingMode } from '../types/index';
+
+export const botRouter = Router();
+const controlLimiter = createRateLimiter(30, 60_000);
+
+botRouter.use(requireAuth);
+
+botRouter.get('/snapshot', async (_req: AuthenticatedRequest, res: Response) => {
+  const snapshot = await botEngine.getFullSnapshot();
+  res.json(snapshot);
+});
+
+botRouter.get('/chart', async (req: AuthenticatedRequest, res: Response) => {
+  const instId = (req.query.instId as string) || 'BTC-USDT-SWAP';
+  const payload = await strategyEngine.getChartPayload(instId, botEngine.getConfig());
+  res.json(payload);
+});
+
+botRouter.post('/sync-positions', controlLimiter, async (req: AuthenticatedRequest, res: Response) => {
+  const result = await botEngine.syncPositionsWithOkx(req.user!.userId, req.user!.email);
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+botRouter.get('/account-config', async (req: AuthenticatedRequest, res: Response) => {
+  const mode = (req.query.mode as TradingMode) || botEngine.getMode();
+  const config = await okxRest.getAccountConfig(req.user!.userId, mode, true);
+  res.json(config);
+});
+
+botRouter.post('/start', controlLimiter, async (req: AuthenticatedRequest, res: Response) => {
+  const result = await botEngine.startBot(req.user!.userId, req.user!.email);
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+botRouter.post('/pause', controlLimiter, async (req: AuthenticatedRequest, res: Response) => {
+  const result = await botEngine.pauseBot(req.user!.userId, req.user!.email);
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+botRouter.post('/stop', controlLimiter, async (req: AuthenticatedRequest, res: Response) => {
+  const result = await botEngine.stopBot(req.user!.userId, req.user!.email);
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+botRouter.post('/reset-kill', controlLimiter, async (req: AuthenticatedRequest, res: Response) => {
+  const result = await botEngine.resetKillSwitch(req.user!.userId, req.user!.email);
+  res.json(result);
+});
+
+botRouter.post('/panic', controlLimiter, async (req: AuthenticatedRequest, res: Response) => {
+  const result = await botEngine.executePanicButton(req.user!.userId, req.user!.email);
+  res.json(result);
+});
+
+botRouter.post('/mode', controlLimiter, async (req: AuthenticatedRequest, res: Response) => {
+  const { mode, confirmationText } = req.body as {
+    mode: TradingMode;
+    confirmationText?: string;
+  };
+  const result = await botEngine.switchMode(
+    req.user!.userId,
+    req.user!.email,
+    mode,
+    confirmationText
+  );
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+botRouter.post('/risk-profile', controlLimiter, async (req: AuthenticatedRequest, res: Response) => {
+  const { profile } = req.body as { profile: RiskProfile };
+  const result = await botEngine.applyRiskProfile(
+    req.user!.userId,
+    req.user!.email,
+    profile
+  );
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+botRouter.put('/config', controlLimiter, async (req: AuthenticatedRequest, res: Response) => {
+  const partial = req.body as Partial<StrategyConfig>;
+  const result = await botEngine.updateStrategyConfig(
+    req.user!.userId,
+    req.user!.email,
+    partial
+  );
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+botRouter.put('/watchlist', controlLimiter, async (req: AuthenticatedRequest, res: Response) => {
+  const { watchlist, activeInstId } = req.body as {
+    watchlist: string[];
+    activeInstId?: string;
+  };
+  const result = await botEngine.updateWatchlist(
+    req.user!.userId,
+    req.user!.email,
+    watchlist || [],
+    activeInstId
+  );
+  res.json({ ok: true, ...result });
+});
+
+botRouter.post('/active-pair', async (req: AuthenticatedRequest, res: Response) => {
+  const { instId } = req.body as { instId: string };
+  if (instId) {
+    botEngine.setActiveInstId(instId);
+  }
+  res.json({ ok: true, activeInstId: instId });
+});
+
+botRouter.get('/credentials-status', async (req: AuthenticatedRequest, res: Response) => {
+  const status = await upstash.getOkxCredentialsStatus(req.user!.userId);
+  res.json(status);
+});
+
+const handleSaveBotCredentials = async (req: AuthenticatedRequest, res: Response) => {
+  const { mode, apiKey, secretKey, passphrase } = req.body as {
+    mode: TradingMode;
+    apiKey: string;
+    secretKey: string;
+    passphrase: string;
+  };
+  if (!mode || !apiKey || !secretKey || !passphrase) {
+    res.status(400).json({ error: 'API Key, Secret Key y Passphrase son obligatorios.' });
+    return;
+  }
+
+  await upstash.saveOkxCredentials(req.user!.userId, mode, apiKey, secretKey, passphrase);
+  await okxRest.getAccountConfig(req.user!.userId, mode, true);
+  await botEngine.recordAudit(
+    req.user!.userId,
+    req.user!.email,
+    'CREDENTIALS_UPDATE',
+    `Credenciales de OKX (${mode.toUpperCase()}) cifradas con AES-256-GCM y guardadas en Upstash`
+  );
+  const status = await upstash.getOkxCredentialsStatus(req.user!.userId);
+  res.json({
+    ok: true,
+    message: `Credenciales OKX (${mode.toUpperCase()}) cifradas con AES-256-GCM y guardadas en Upstash.`,
+    status,
+  });
+};
+
+botRouter.put('/credentials', controlLimiter, handleSaveBotCredentials);
+botRouter.post('/credentials', controlLimiter, handleSaveBotCredentials);
+
+botRouter.post('/evaluate-now', controlLimiter, async (req: AuthenticatedRequest, res: Response) => {
+  const { instId } = req.body as { instId?: string };
+  const target = instId || 'BTC-USDT-SWAP';
+  const result = await botEngine.evaluateAndExecuteOnClosedCandle(target, Date.now());
+  res.json(result);
+});

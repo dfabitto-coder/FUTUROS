@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import { io, Socket } from 'socket.io-client';
-import { AuditEntry, FullBotSnapshot, LogEntry } from '../types/index.ts';
-import { botApi } from '../api/client.ts';
+import { AuditEntry, FullBotSnapshot, LogEntry } from '../types/index';
+import { botApi } from '../api/client';
 
 export function useBotRealtime(isAuthenticated: boolean) {
   const [snapshot, setSnapshot] = useState<FullBotSnapshot | null>(null);

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { LogEntry } from '../types/index.ts';
+import { LogEntry } from '../types/index';
 
 interface Props {
   logs: LogEntry[];

@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { ClipboardList, RefreshCw } from 'lucide-react';
-import { AuditEntry } from '../types/index.ts';
-import { botApi } from '../api/client.ts';
+import { AuditEntry } from '../types/index';
+import { botApi } from '../api/client';
 
 const AUDIT_ACTIONS = [
   'ALL',

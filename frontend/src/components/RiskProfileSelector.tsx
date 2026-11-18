@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Shield, Gauge, Flame } from 'lucide-react';
-import { RiskProfile, StrategyConfig } from '../types/index.ts';
-import { botApi } from '../api/client.ts';
+import { RiskProfile, StrategyConfig } from '../types/index';
+import { botApi } from '../api/client';
 
 export const RISK_PROFILE_OPTIONS: Array<{
   id: RiskProfile;

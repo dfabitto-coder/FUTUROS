@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { XCircle } from 'lucide-react';
-import { DailyStats, OrderRecord, Position } from '../types/index.ts';
-import { botApi } from '../api/client.ts';
+import { DailyStats, OrderRecord, Position } from '../types/index';
+import { botApi } from '../api/client';
 
 interface Props {
   orders: OrderRecord[];

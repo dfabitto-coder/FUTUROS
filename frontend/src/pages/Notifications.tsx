@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Bell, Send, ShieldCheck, AlertTriangle } from 'lucide-react';
-import { botApi } from '../api/client.ts';
+import { botApi } from '../api/client';
 
 export const NotificationsPage: React.FC = () => {
   const [botToken, setBotToken] = useState('');

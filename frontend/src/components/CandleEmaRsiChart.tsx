@@ -6,7 +6,7 @@ import {
   ColorType,
   UTCTimestamp,
 } from 'lightweight-charts';
-import { ChartCandlePoint } from '../types/index.ts';
+import { ChartCandlePoint } from '../types/index';
 
 interface Props {
   candles: ChartCandlePoint[];

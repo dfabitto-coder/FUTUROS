@@ -5,9 +5,9 @@ import {
   FullBotSnapshot,
   MarketRegime,
   StrategyConfig,
-} from '../types/index.ts';
-import { botApi } from '../api/client.ts';
-import { CandleEmaRsiChart } from '../components/CandleEmaRsiChart.tsx';
+} from '../types/index';
+import { botApi } from '../api/client';
+import { CandleEmaRsiChart } from '../components/CandleEmaRsiChart';
 
 interface Props {
   snapshot: FullBotSnapshot;

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Lock, ShieldCheck, Terminal } from 'lucide-react';
-import { botApi, setStoredSessionToken, setStoredUser } from '../api/client.ts';
+import { botApi, setStoredSessionToken, setStoredUser } from '../api/client';
 
 interface Props {
   onLoginSuccess: (user: { userId: string; email: string }) => void;

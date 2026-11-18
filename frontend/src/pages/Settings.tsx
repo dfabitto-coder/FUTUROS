@@ -18,10 +18,10 @@ import {
   OkxAccountConfig,
   StrategyConfig,
   TradingMode,
-} from '../types/index.ts';
-import { botApi } from '../api/client.ts';
-import { RiskProfileSelector } from '../components/RiskProfileSelector.tsx';
-import { NotificationsPage } from './Notifications.tsx';
+} from '../types/index';
+import { botApi } from '../api/client';
+import { RiskProfileSelector } from '../components/RiskProfileSelector';
+import { NotificationsPage } from './Notifications';
 
 interface Props {
   snapshot: FullBotSnapshot;

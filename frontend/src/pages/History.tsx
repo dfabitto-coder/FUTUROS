@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { ListOrdered, ScrollText } from 'lucide-react';
-import { DailyStats, LogEntry, OrderRecord, Position } from '../types/index.ts';
-import { OrdersPage } from './Orders.tsx';
-import { LogsPage } from './Logs.tsx';
+import { DailyStats, LogEntry, OrderRecord, Position } from '../types/index';
+import { OrdersPage } from './Orders';
+import { LogsPage } from './Logs';
 
 interface Props {
   orders: OrderRecord[];

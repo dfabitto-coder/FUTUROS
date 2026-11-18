@@ -14,24 +14,24 @@ import {
   ChevronDown,
   ChevronRight,
 } from 'lucide-react';
-import { ActiveTab } from './types/index.ts';
+import { ActiveTab } from './types/index';
 import {
   botApi,
   getStoredSessionToken,
   getStoredUser,
   setStoredSessionToken,
   setStoredUser,
-} from './api/client.ts';
-import { useBotRealtime } from './hooks/useBotRealtime.ts';
-import { LoginPage } from './pages/Login.tsx';
-import { DashboardPage } from './pages/Dashboard.tsx';
-import { HistoryPage } from './pages/History.tsx';
-import { StrategyPage } from './pages/Strategy.tsx';
-import { LabPage } from './pages/Lab.tsx';
-import { SettingsPage } from './pages/Settings.tsx';
-import { AuditPage } from './pages/Audit.tsx';
-import { PanicConfirmationModal } from './components/Modals.tsx';
-import { PWAInstallPrompt } from './components/PWAInstallPrompt.tsx';
+} from './api/client';
+import { useBotRealtime } from './hooks/useBotRealtime';
+import { LoginPage } from './pages/Login';
+import { DashboardPage } from './pages/Dashboard';
+import { HistoryPage } from './pages/History';
+import { StrategyPage } from './pages/Strategy';
+import { LabPage } from './pages/Lab';
+import { SettingsPage } from './pages/Settings';
+import { AuditPage } from './pages/Audit';
+import { PanicConfirmationModal } from './components/Modals';
+import { PWAInstallPrompt } from './components/PWAInstallPrompt';
 
 const PRIMARY_NAV_ITEMS: Array<{
   id: ActiveTab;
