@@ -1,5 +1,5 @@
 {
-  "name": "BOT — OKX Quantitative Trading System",
+  "name": "BOT ",
   "description": "Deterministic algorithmic trading system connected to OKX (Demo & Live) with multi-strategy execution, risk guards, kill switches, offline backtesting, walk-forward optimization, Telegram alerts, and Upstash Redis persistence.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

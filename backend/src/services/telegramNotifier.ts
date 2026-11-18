@@ -88,14 +88,14 @@ export class TelegramNotifierService {
 
   /**
    * Mandatory Notification: Automatic Strategy Switch by Meta-Controller
-   * Exact required text: "🤖 Estrategia cambiada automáticamente a [Nombre] por régimen [Régimen]"
+   * Exact required text: "📊 BOT 2 - Estrategia cambiada automáticamente a [Nombre] por régimen [Régimen]"
    */
   public async notifyAutonomousStrategySwitch(
     userId: string,
     strategyName: string,
     regime: string
   ): Promise<{ sent: boolean; reason?: string }> {
-    const message = `🤖 Estrategia cambiada automáticamente a ${strategyName} por régimen ${regime}`;
+    const message = `📊 BOT 2 - Estrategia cambiada automáticamente a ${strategyName} por régimen ${regime}`;
     return this.notify(
       userId,
       'strategyRecommendation',
