@@ -96,8 +96,6 @@ const POS_MODE_LABELS: Record<string, string> = {
 };
 
 export class OkxRestClient {
-  private demoSimBalanceUsdt = 10000;
-  private demoSimInitialBalanceUsdt = 10000;
   private confirmedOrderCache: Map<string, OrderRecord> = new Map();
   private accountConfigCache: Map<string, { config: OkxAccountConfig; ts: number }> = new Map();
 
@@ -395,29 +393,20 @@ export class OkxRestClient {
       };
     }
 
-    // Fallback display when OKX keys are not configured yet
-    const unrealizedPnlUsdt = openPositions.reduce((sum, p) => sum + p.upl, 0);
-    const frozenUsdt = openPositions.reduce(
-      (sum, p) => sum + (p.sz * getContractValue(p.instId) * p.avgPx) / 5,
-      0
-    );
-    const totalEqUsdt = this.demoSimBalanceUsdt + dailyStats.pnlUsdt + unrealizedPnlUsdt;
-    const availEqUsdt = Math.max(0, totalEqUsdt - frozenUsdt);
-
+    // SI FALLA OKX O NO HAY CREDENCIALES: Devolvemos ceros y el error real.
     return {
-      totalEqUsdt: Number(totalEqUsdt.toFixed(2)),
-      availEqUsdt: Number(availEqUsdt.toFixed(2)),
-      frozenUsdt: Number(frozenUsdt.toFixed(2)),
-      unrealizedPnlUsdt: Number(unrealizedPnlUsdt.toFixed(2)),
+      totalEqUsdt: 0,
+      availEqUsdt: 0,
+      frozenUsdt: 0,
+      unrealizedPnlUsdt: 0,
       dailyRealizedPnlUsdt: Number(dailyStats.pnlUsdt.toFixed(2)),
-      dailyRealizedPnlPercent: Number(
-        ((dailyStats.pnlUsdt / this.demoSimInitialBalanceUsdt) * 100).toFixed(2)
-      ),
-      initialDailyBalanceUsdt: this.demoSimInitialBalanceUsdt,
+      dailyRealizedPnlPercent: 0,
+      initialDailyBalanceUsdt: 0,
       mode,
-      source: 'demo_simulator',
+      source: 'okx_api_error',
+      error: res.error || 'Error desconocido al conectar con OKX',
       updatedAt: Date.now(),
-    };
+    } as AccountBalance;
   }
 
   // 2. GET /api/v5/account/positions (real synchronization & reconciliation with OKX)
