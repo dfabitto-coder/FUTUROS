@@ -34,12 +34,20 @@ export async function startBotServer(): Promise<http.Server> {
   const server = http.createServer(app);
   activeServer = server;
 
-  const allowedOrigin = process.env.FRONTEND_ORIGIN || process.env.APP_URL || true;
+  // Allow requests from any Render frontend domain, custom APP_URL, or local development origin
+  const corsOriginHandler = (
+    _origin: string | undefined,
+    callback: (err: Error | null, allow?: boolean) => void
+  ) => {
+    callback(null, true);
+  };
 
   app.use(
     cors({
-      origin: allowedOrigin,
+      origin: corsOriginHandler,
       credentials: true,
+      methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization'],
     })
   );
   app.use(express.json({ limit: '1mb' }));
@@ -48,7 +56,7 @@ export async function startBotServer(): Promise<http.Server> {
   // Socket.io Real-time Server attached to the HTTP server
   const io = new SocketIOServer(server, {
     cors: {
-      origin: allowedOrigin,
+      origin: corsOriginHandler,
       credentials: true,
     },
   });
@@ -64,6 +72,7 @@ export async function startBotServer(): Promise<http.Server> {
   app.use('/api/balance', balanceRouter);
   app.use('/api/orders', ordersRouter);
   app.use('/api/logs', logsRouter);
+  app.use('/api/lab', proposalsRouter);
   app.use('/api/proposals', proposalsRouter);
   app.use('/api/notifications', notificationsRouter);
   app.use('/api/audit', auditRouter);

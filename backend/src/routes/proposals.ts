@@ -1,6 +1,7 @@
+import crypto from 'crypto';
 import { Router, Response } from 'express';
 import { AuthenticatedRequest, requireAuth } from '../auth/authMiddleware.ts';
-import { upstash } from '../services/upstashClient.ts';
+import { LabJobRecord, upstash } from '../services/upstashClient.ts';
 import { botEngine } from '../bot/botEngine.ts';
 import { positionManager } from '../bot/positionManager.ts';
 import {
@@ -15,6 +16,9 @@ import { RISK_PROFILES } from '../config/strategy.config.ts';
 import { RiskProfile, StrategyConfig } from '../types/index.ts';
 
 export const proposalsRouter = Router();
+
+// Maximum execution time per background job: 5 minutes (300,000 ms)
+const MAX_LAB_JOB_DURATION_MS = 5 * 60 * 1000;
 
 proposalsRouter.use(requireAuth);
 
@@ -134,55 +138,218 @@ proposalsRouter.post('/compare-profiles', async (req: AuthenticatedRequest, res:
   }
 });
 
-proposalsRouter.post('/optimize', async (req: AuthenticatedRequest, res: Response) => {
+/**
+ * Helper to enqueue and execute a long-running Lab job (Grid Search or Walk-Forward)
+ * asynchronously in the background while persisting state & progress in Upstash Redis.
+ * Enforces a strict 5-minute timeout so no job can hang indefinitely.
+ */
+async function enqueueBackgroundLabJob(params: {
+  userId: string;
+  type: 'grid-search' | 'walk-forward';
+  instId: string;
+  runner: (
+    onProgress: (progress: number, stage: string) => Promise<void>,
+    shouldAbort: () => boolean
+  ) => Promise<unknown>;
+}): Promise<string> {
+  const jobId = crypto.randomUUID();
+  const now = Date.now();
+  const initialRecord: LabJobRecord = {
+    jobId,
+    userId: params.userId,
+    type: params.type,
+    instId: params.instId,
+    status: 'pending',
+    progress: 0,
+    stage: 'Iniciando trabajo en segundo plano...',
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await upstash.saveLabJob(initialRecord);
+
+  setImmediate(() => {
+    void (async () => {
+      let abortedByTimeout = false;
+      let finished = false;
+
+      const currentJob: LabJobRecord = {
+        ...initialRecord,
+        status: 'running',
+        progress: 5,
+        stage: 'Preparando datos históricos de 30 días...',
+        updatedAt: Date.now(),
+      };
+      await upstash.saveLabJob(currentJob);
+
+      const timeoutTimer = setTimeout(() => {
+        if (finished) return;
+        abortedByTimeout = true;
+        finished = true;
+        void upstash.saveLabJob({
+          ...currentJob,
+          status: 'failed',
+          stage: 'Tiempo máximo de ejecución agotado (5 minutos).',
+          error: 'El trabajo excedió el tiempo máximo de ejecución permitido (5 minutos).',
+          updatedAt: Date.now(),
+        });
+      }, MAX_LAB_JOB_DURATION_MS);
+
+      const onProgress = async (progress: number, stage: string) => {
+        if (abortedByTimeout || finished) return;
+        currentJob.status = 'running';
+        currentJob.progress = Math.max(1, Math.min(99, progress));
+        currentJob.stage = stage;
+        currentJob.updatedAt = Date.now();
+        await upstash.saveLabJob(currentJob);
+      };
+
+      const shouldAbort = () => abortedByTimeout;
+
+      try {
+        const result = await params.runner(onProgress, shouldAbort);
+        if (abortedByTimeout || finished) return;
+        finished = true;
+        clearTimeout(timeoutTimer);
+
+        await upstash.saveLabJob({
+          ...currentJob,
+          status: 'completed',
+          progress: 100,
+          stage: 'Cálculo completado con éxito.',
+          result,
+          updatedAt: Date.now(),
+        });
+      } catch (err) {
+        if (abortedByTimeout || finished) return;
+        finished = true;
+        clearTimeout(timeoutTimer);
+
+        await upstash.saveLabJob({
+          ...currentJob,
+          status: 'failed',
+          stage: 'Error durante la ejecución.',
+          error: (err as Error).message || 'Error desconocido en el trabajo en segundo plano.',
+          updatedAt: Date.now(),
+        });
+      }
+    })();
+  });
+
+  return jobId;
+}
+
+const handleGridSearchRequest = async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { instId, minTradesRequired } = req.body as {
+    const { instId, minTradesRequired } = (req.body || {}) as {
       instId?: string;
       minTradesRequired?: number;
     };
-    const report = await runGridSearchOptimization({
-      userId: req.user!.userId,
-      instId: instId || 'BTC-USDT-SWAP',
-      baseConfig: botEngine.getConfig(),
-      ranges: { minTradesRequired: minTradesRequired ?? 20 },
+    const targetInstId = instId || 'BTC-USDT-SWAP';
+    const targetMinTrades = minTradesRequired ?? 20;
+    const userId = req.user!.userId;
+    const baseConfig = botEngine.getConfig();
+
+    const jobId = await enqueueBackgroundLabJob({
+      userId,
+      type: 'grid-search',
+      instId: targetInstId,
+      runner: async (onProgress, shouldAbort) => {
+        const report = await runGridSearchOptimization({
+          userId,
+          instId: targetInstId,
+          baseConfig,
+          ranges: { minTradesRequired: targetMinTrades },
+          onProgress,
+          shouldAbort,
+        });
+
+        await botEngine.log(
+          'INFO',
+          'Optimizer',
+          `Grid Search completado en ${targetInstId}: ${report.totalCombinationsTested} combinaciones probadas (${report.qualifiedCount} calificadas >= ${targetMinTrades} trades). Propuesta pendiente generada en Upstash.`
+        );
+        return report;
+      },
     });
 
-    await botEngine.log(
-      'INFO',
-      'Optimizer',
-      `Grid Search completado en ${instId || 'BTC-USDT-SWAP'}: ${
-        report.totalCombinationsTested
-      } combinaciones probadas (${report.qualifiedCount} calificadas >= ${
-        minTradesRequired ?? 20
-      } trades). Propuesta pendiente generada en Upstash.`
-    );
+    res.json({ ok: true, status: 'processing', jobId });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+};
 
-    res.json({ ok: true, report });
+// Support both /api/lab/grid-search and /api/proposals/optimize
+proposalsRouter.post('/grid-search', handleGridSearchRequest);
+proposalsRouter.post('/optimize', handleGridSearchRequest);
+
+proposalsRouter.post('/walk-forward', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { instId, inSampleRatio } = (req.body || {}) as {
+      instId?: string;
+      inSampleRatio?: number;
+    };
+    const targetInstId = instId || 'BTC-USDT-SWAP';
+    const targetRatio = inSampleRatio || 0.7;
+    const userId = req.user!.userId;
+    const baseConfig = botEngine.getConfig();
+
+    const jobId = await enqueueBackgroundLabJob({
+      userId,
+      type: 'walk-forward',
+      instId: targetInstId,
+      runner: async (onProgress, shouldAbort) => {
+        const report = await runWalkForwardValidation({
+          userId,
+          instId: targetInstId,
+          baseConfig,
+          inSampleRatio: targetRatio,
+          onProgress,
+          shouldAbort,
+        });
+
+        await botEngine.log(
+          'INFO',
+          'WalkForward',
+          `Walk-Forward en ${report.instId}: Eficiencia OOS/IS=${report.efficiencyRatioPercent}% -> Veredicto: ${report.verdict}`
+        );
+        return report;
+      },
+    });
+
+    res.json({ ok: true, status: 'processing', jobId });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }
 });
 
-proposalsRouter.post('/walk-forward', async (req: AuthenticatedRequest, res: Response) => {
+// Status Polling Endpoint: GET /api/lab/jobs/:jobId (and /api/proposals/jobs/:jobId)
+proposalsRouter.get('/jobs/:jobId', async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { instId, inSampleRatio } = req.body as {
-      instId?: string;
-      inSampleRatio?: number;
-    };
-    const report = await runWalkForwardValidation({
-      userId: req.user!.userId,
-      instId: instId || 'BTC-USDT-SWAP',
-      baseConfig: botEngine.getConfig(),
-      inSampleRatio: inSampleRatio || 0.7,
+    const { jobId } = req.params;
+    const job = await upstash.getLabJob(jobId);
+    if (!job) {
+      res.status(404).json({
+        error: 'Trabajo no encontrado en Upstash o expirado.',
+      });
+      return;
+    }
+
+    if (job.status === 'completed') {
+      const proposals = await upstash.getProposals(req.user!.userId);
+      res.json({
+        ok: true,
+        ...job,
+        report: job.result,
+        proposals,
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      ...job,
     });
-
-    await botEngine.log(
-      'INFO',
-      'WalkForward',
-      `Walk-Forward en ${report.instId}: Eficiencia OOS/IS=${report.efficiencyRatioPercent}% -> Veredicto: ${report.verdict}`
-    );
-
-    res.json({ ok: true, report });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }

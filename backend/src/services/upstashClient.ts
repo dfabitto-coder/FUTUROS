@@ -680,7 +680,10 @@ export class UpstashRedisService {
 
   // 7. propuestas:<userId> (lista de propuestas de parámetros/estrategia)
   public async getProposals(userId: string): Promise<StrategyProposal[]> {
-    const rawList = await this.lrange(`propuestas:${userId}`, 0, 99);
+    let rawList = await this.lrange(`propuestas:${userId}`, 0, 99);
+    if (!rawList || rawList.length === 0) {
+      rawList = await this.lrange('propuestas:global', 0, 99);
+    }
     const parsed: StrategyProposal[] = [];
     for (const item of rawList) {
       try {
@@ -693,7 +696,13 @@ export class UpstashRedisService {
   }
 
   public async addProposal(userId: string, proposal: StrategyProposal): Promise<void> {
-    await this.lpush(`propuestas:${userId}`, JSON.stringify(proposal), 100, 86400 * 30);
+    const serialized = JSON.stringify(proposal);
+    await this.lpush(`propuestas:${userId}`, serialized, 100, 86400 * 30);
+    await this.lpush('propuestas:global', serialized, 100, 86400 * 30);
+    if (userId !== 'usr_admin_default') {
+      await this.lpush('propuestas:usr_admin_default', serialized, 100, 86400 * 30);
+    }
+    this.flushSnapshotSync();
   }
 
   public async updateProposalStatus(
@@ -711,11 +720,13 @@ export class UpstashRedisService {
       return p;
     });
     if (updated) {
-      await this.replaceList(
-        `propuestas:${userId}`,
-        nextList.map((p) => JSON.stringify(p)),
-        86400 * 30
-      );
+      const serializedList = nextList.map((p) => JSON.stringify(p));
+      await this.replaceList(`propuestas:${userId}`, serializedList, 86400 * 30);
+      await this.replaceList('propuestas:global', serializedList, 86400 * 30);
+      if (userId !== 'usr_admin_default') {
+        await this.replaceList('propuestas:usr_admin_default', serializedList, 86400 * 30);
+      }
+      this.flushSnapshotSync();
     }
     return updated;
   }
@@ -850,6 +861,36 @@ export class UpstashRedisService {
     }
     return out;
   }
+
+  // 13. lab_jobs:<jobId> (estado y progreso de trabajos asíncronos de Grid Search y Walk-Forward)
+  public async saveLabJob(job: LabJobRecord, ttlSeconds = 3600): Promise<void> {
+    await this.set(`lab_jobs:${job.jobId}`, JSON.stringify(job), ttlSeconds);
+  }
+
+  public async getLabJob(jobId: string): Promise<LabJobRecord | null> {
+    const raw = await this.get(`lab_jobs:${jobId}`);
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as LabJobRecord;
+    } catch {
+      return null;
+    }
+  }
+}
+
+export interface LabJobRecord {
+  jobId: string;
+  userId: string;
+  type: 'grid-search' | 'walk-forward';
+  instId: string;
+  status: 'pending' | 'running' | 'completed' | 'failed';
+  progress: number;
+  stage: string;
+  createdAt: number;
+  updatedAt: number;
+  result?: unknown;
+  error?: string;
 }
 
 export const upstash = new UpstashRedisService();
+

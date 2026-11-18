@@ -51,6 +51,9 @@ export function setStoredUser(user: { userId: string; email: string } | null): v
   }
 }
 
+export const NETWORK_CONNECTION_ERROR_MSG =
+  'Error de conexión. Revisa tu internet o intenta de nuevo. Si el servidor de Render estaba dormido, puede tardar unos segundos en despertar';
+
 async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getStoredSessionToken();
   const headers: Record<string, string> = {
@@ -61,14 +64,22 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const res = await fetch(path, {
-    ...options,
-    headers,
-    credentials: 'include',
-  });
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...options,
+      headers,
+      credentials: 'include',
+    });
+  } catch {
+    throw new Error(NETWORK_CONNECTION_ERROR_MSG);
+  }
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 502 || res.status === 503 || res.status === 504) {
+      throw new Error(NETWORK_CONNECTION_ERROR_MSG);
+    }
     throw new Error(data.error || data.message || `HTTP Error ${res.status}`);
   }
   return data as T;
@@ -307,66 +318,40 @@ export const botApi = {
       method: 'POST',
       body: JSON.stringify(params),
     }),
-  runOptimizer: (instId: string, minTradesRequired = 20) =>
+  startGridSearchJob: (instId: string, minTradesRequired = 20) =>
     apiRequest<{
       ok: boolean;
-      report: {
-        totalCombinationsTested: number;
-        qualifiedCount: number;
-        topCandidates: Array<{
-          emaFast: number;
-          emaSlow: number;
-          stopLossPercent: number;
-          takeProfitPercent: number;
-          profitFactor: number;
-          maxDrawdownPercent: number;
-          sharpeRatio: number;
-          winratePercent: number;
-          totalTrades: number;
-          netPnlPercent: number;
-        }>;
-        proposal: StrategyProposal | null;
-      };
-    }>('/api/proposals/optimize', {
+      status: 'processing';
+      jobId: string;
+    }>('/api/lab/grid-search', {
       method: 'POST',
       body: JSON.stringify({ instId, minTradesRequired }),
     }),
-  runWalkForward: (instId: string, inSampleRatio = 0.7) =>
+  startWalkForwardJob: (instId: string, inSampleRatio = 0.7) =>
     apiRequest<{
       ok: boolean;
-      report: {
-        instId: string;
-        timeframe: string;
-        inSampleCandles: number;
-        outOfSampleCandles: number;
-        bestParams: {
-          emaFast: number;
-          emaSlow: number;
-          stopLossPercent: number;
-          takeProfitPercent: number;
-        };
-        inSampleMetrics: {
-          profitFactor: number;
-          netPnlPercent: number;
-          winratePercent: number;
-          maxDrawdownPercent: number;
-        };
-        outOfSampleMetrics: {
-          profitFactor: number;
-          netPnlPercent: number;
-          winratePercent: number;
-          maxDrawdownPercent: number;
-          totalTrades: number;
-          sharpeRatio: number;
-        };
-        efficiencyRatioPercent: number;
-        verdict: 'PASA' | 'RECHAZADO';
-        proposal: StrategyProposal;
-      };
-    }>('/api/proposals/walk-forward', {
+      status: 'processing';
+      jobId: string;
+    }>('/api/lab/walk-forward', {
       method: 'POST',
       body: JSON.stringify({ instId, inSampleRatio }),
     }),
+  getLabJobStatus: (jobId: string) =>
+    apiRequest<{
+      ok: boolean;
+      jobId: string;
+      type: 'grid-search' | 'walk-forward';
+      instId: string;
+      status: 'pending' | 'running' | 'completed' | 'failed';
+      progress: number;
+      stage: string;
+      createdAt: number;
+      updatedAt: number;
+      error?: string;
+      proposals?: StrategyProposal[];
+      report?: unknown;
+      result?: unknown;
+    }>(`/api/lab/jobs/${encodeURIComponent(jobId)}`),
   runMetaController: (instId: string) =>
     apiRequest<{
       ok: boolean;

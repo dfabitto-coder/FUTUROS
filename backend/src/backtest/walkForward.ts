@@ -50,15 +50,25 @@ export async function runWalkForwardValidation(params: {
   instId: string;
   baseConfig: StrategyConfig;
   inSampleRatio?: number;
+  onProgress?: (progress: number, stage: string) => Promise<void>;
+  shouldAbort?: () => boolean;
 }): Promise<WalkForwardReport> {
-  const { userId, instId, baseConfig, inSampleRatio = 0.7 } = params;
+  const { userId, instId, baseConfig, inSampleRatio = 0.7, onProgress, shouldAbort } = params;
 
   const targetCandles = getCandlesCountFor30Days(baseConfig.executionTimeframe);
+  await onProgress?.(
+    10,
+    `Descargando historial de 30 días (${targetCandles} velas de ${baseConfig.executionTimeframe}) para ${instId}...`
+  );
   const { candles: allCandles } = await loadOrDownloadHistoricalCandles(
     instId,
     baseConfig.executionTimeframe,
     targetCandles
   );
+  if (shouldAbort?.()) {
+    throw new Error('Tiempo máximo de ejecución excedido (5 minutos).');
+  }
+
   const splitIndex = Math.max(60, Math.floor(allCandles.length * inSampleRatio));
   const inSampleCandles = allCandles.slice(0, splitIndex);
   const outOfSampleCandles = allCandles.slice(Math.max(0, splitIndex - 50)); // Include 50 warmup candles
@@ -69,6 +79,13 @@ export async function runWalkForwardValidation(params: {
     { emaFast: 20, emaSlow: 50, stopLossPercent: 1.5, takeProfitPercent: 3.0 },
     { emaFast: 9, emaSlow: 21, stopLossPercent: 1.0, takeProfitPercent: 2.4 },
   ];
+
+  await onProgress?.(
+    25,
+    `Optimizando parámetros en tramo In-Sample (${inSampleCandles.length} velas, ${Math.round(
+      inSampleRatio * 100
+    )}%)...`
+  );
 
   let bestCombo = candidatePairs[0];
   let bestIsSim = await runBacktestSimulation({
@@ -85,7 +102,15 @@ export async function runWalkForwardValidation(params: {
   });
 
   for (let i = 1; i < candidatePairs.length; i++) {
+    if (shouldAbort?.()) {
+      throw new Error('Tiempo máximo de ejecución excedido (5 minutos).');
+    }
     const combo = candidatePairs[i];
+    const pct = 25 + Math.round(((i + 1) / candidatePairs.length) * 45);
+    await onProgress?.(
+      pct,
+      `Evaluando candidato In-Sample ${i + 1} de ${candidatePairs.length} (${instId})...`
+    );
     const sim = await runBacktestSimulation({
       instId,
       timeframe: baseConfig.executionTimeframe,
@@ -102,7 +127,15 @@ export async function runWalkForwardValidation(params: {
       bestCombo = combo;
       bestIsSim = sim;
     }
+    await new Promise<void>((resolve) => setImmediate(resolve));
   }
+
+  await onProgress?.(
+    80,
+    `Validando parámetros ganadores en tramo Out-Of-Sample (${outOfSampleCandles.length} velas, ${Math.round(
+      (1 - inSampleRatio) * 100
+    )}%)...`
+  );
 
   // Validate on Out-of-Sample
   const oosSim = await runBacktestSimulation({

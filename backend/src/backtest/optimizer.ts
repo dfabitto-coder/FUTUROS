@@ -40,13 +40,15 @@ export async function runGridSearchOptimization(params: {
   instId: string;
   baseConfig: StrategyConfig;
   ranges?: Partial<GridSearchRanges>;
+  onProgress?: (progress: number, stage: string) => Promise<void>;
+  shouldAbort?: () => boolean;
 }): Promise<{
   totalCombinationsTested: number;
   qualifiedCount: number;
   topCandidates: GridCandidateResult[];
   proposal: StrategyProposal | null;
 }> {
-  const { userId, instId, baseConfig, ranges } = params;
+  const { userId, instId, baseConfig, ranges, onProgress, shouldAbort } = params;
 
   const emaFastValues = ranges?.emaFastValues || [9, 12, 15, 20];
   const emaSlowValues = ranges?.emaSlowValues || [26, 35, 50];
@@ -56,11 +58,19 @@ export async function runGridSearchOptimization(params: {
 
   // Load or download 30 days of historical candles from OKX
   const targetCandles = getCandlesCountFor30Days(baseConfig.executionTimeframe);
+  await onProgress?.(
+    5,
+    `Descargando historial de 30 días (${targetCandles} velas de ${baseConfig.executionTimeframe}) para ${instId}...`
+  );
   const { candles } = await loadOrDownloadHistoricalCandles(
     instId,
     baseConfig.executionTimeframe,
     targetCandles
   );
+  if (shouldAbort?.()) {
+    throw new Error('Tiempo máximo de ejecución excedido (5 minutos).');
+  }
+
   const regime = detectMarketRegime(candles).regime;
 
   const combinations: Array<{
@@ -88,9 +98,18 @@ export async function runGridSearchOptimization(params: {
     }
   }
 
+  await onProgress?.(
+    15,
+    `Historial cargado (${candles.length} velas). Evaluando ${combinations.length} combinaciones de parámetros...`
+  );
+
   const results: GridCandidateResult[] = [];
 
-  for (const combo of combinations) {
+  for (let idx = 0; idx < combinations.length; idx++) {
+    if (shouldAbort?.()) {
+      throw new Error('Tiempo máximo de ejecución excedido (5 minutos).');
+    }
+    const combo = combinations[idx];
     const testConfig: StrategyConfig = {
       ...baseConfig,
       emaFast: combo.emaFast,
@@ -125,6 +144,15 @@ export async function runGridSearchOptimization(params: {
       netPnlPercent: sim.metrics.netPnlPercent,
       qualified,
     });
+
+    if ((idx + 1) % 4 === 0 || idx === combinations.length - 1) {
+      const pct = Math.min(95, 15 + Math.round(((idx + 1) / combinations.length) * 80));
+      await onProgress?.(
+        pct,
+        `Evaluando combinación ${idx + 1} de ${combinations.length} (${instId})...`
+      );
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
   }
 
   const qualifiedList = results

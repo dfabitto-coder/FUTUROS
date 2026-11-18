@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   FlaskConical,
   Play,
@@ -7,9 +7,11 @@ import {
   CheckCircle2,
   XCircle,
   Trophy,
+  Loader2,
+  AlertTriangle,
 } from 'lucide-react';
 import { FullBotSnapshot, RiskProfile, StrategyProposal } from '../types/index.ts';
-import { botApi } from '../api/client.ts';
+import { botApi, NETWORK_CONNECTION_ERROR_MSG } from '../api/client.ts';
 import {
   RISK_PROFILE_OPTIONS,
   resolveActiveRiskProfile,
@@ -18,6 +20,37 @@ import {
 interface Props {
   snapshot: FullBotSnapshot;
   onRefresh: () => Promise<void>;
+}
+
+interface GridSearchReportPayload {
+  totalCombinationsTested: number;
+  qualifiedCount: number;
+  topCandidates: Array<{
+    emaFast: number;
+    emaSlow: number;
+    stopLossPercent: number;
+    takeProfitPercent: number;
+    profitFactor: number;
+    maxDrawdownPercent: number;
+    sharpeRatio: number;
+    winratePercent: number;
+    totalTrades: number;
+    netPnlPercent: number;
+  }>;
+  proposal?: StrategyProposal | null;
+}
+
+interface WalkForwardReportPayload {
+  instId?: string;
+  timeframe?: string;
+  inSampleCandles: number;
+  outOfSampleCandles: number;
+  bestParams: { emaFast: number; emaSlow: number; stopLossPercent: number; takeProfitPercent: number };
+  inSampleMetrics: { profitFactor: number; netPnlPercent: number; winratePercent: number; maxDrawdownPercent: number };
+  outOfSampleMetrics: { profitFactor: number; netPnlPercent: number; winratePercent: number; maxDrawdownPercent: number };
+  efficiencyRatioPercent: number;
+  verdict: 'PASA' | 'RECHAZADO';
+  proposal?: StrategyProposal;
 }
 
 function getDefaultCandlesFor30Days(tf: string): number {
@@ -36,6 +69,19 @@ function getDefaultCandlesFor30Days(tf: string): number {
   }
 }
 
+function formatLabError(err: unknown): string {
+  const raw = (err as Error)?.message || '';
+  if (
+    !raw ||
+    raw.toLowerCase().includes('failed to fetch') ||
+    raw.toLowerCase().includes('networkerror') ||
+    raw.toLowerCase().includes('load failed')
+  ) {
+    return NETWORK_CONNECTION_ERROR_MSG;
+  }
+  return raw;
+}
+
 export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
   const { status, config } = snapshot;
   const [selectedPair, setSelectedPair] = useState(status.activeInstId || 'BTC-USDT-SWAP');
@@ -51,7 +97,14 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
 
   const [runningMode, setRunningMode] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [isErrorFeedback, setIsErrorFeedback] = useState(false);
   const [proposals, setProposals] = useState<StrategyProposal[]>([]);
+
+  // Background Job Polling State
+  const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const [jobProgress, setJobProgress] = useState<number>(0);
+  const [jobStage, setJobStage] = useState<string>('');
+  const pollTimerRef = useRef<number | null>(null);
 
   const [btResult, setBtResult] = useState<{
     instId: string;
@@ -119,45 +172,114 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
     }>;
   } | null>(null);
 
-  const [optReport, setOptReport] = useState<{
-    totalCombinationsTested: number;
-    qualifiedCount: number;
-    topCandidates: Array<{
-      emaFast: number;
-      emaSlow: number;
-      stopLossPercent: number;
-      takeProfitPercent: number;
-      profitFactor: number;
-      maxDrawdownPercent: number;
-      sharpeRatio: number;
-      winratePercent: number;
-      totalTrades: number;
-      netPnlPercent: number;
-    }>;
-  } | null>(null);
+  const [optReport, setOptReport] = useState<GridSearchReportPayload | null>(null);
+  const [wfReport, setWfReport] = useState<WalkForwardReportPayload | null>(null);
 
-  const [wfReport, setWfReport] = useState<{
-    inSampleCandles: number;
-    outOfSampleCandles: number;
-    bestParams: { emaFast: number; emaSlow: number; stopLossPercent: number; takeProfitPercent: number };
-    inSampleMetrics: { profitFactor: number; netPnlPercent: number; winratePercent: number; maxDrawdownPercent: number };
-    outOfSampleMetrics: { profitFactor: number; netPnlPercent: number; winratePercent: number; maxDrawdownPercent: number };
-    efficiencyRatioPercent: number;
-    verdict: 'PASA' | 'RECHAZADO';
-  } | null>(null);
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopPolling();
+    };
+  }, [stopPolling]);
 
   const loadProposals = useCallback(async () => {
-    const res = await botApi.getProposals();
-    setProposals(res.proposals);
+    try {
+      const res = await botApi.getProposals();
+      setProposals(res.proposals);
+    } catch {
+      // ignore initial load error
+    }
   }, []);
 
   useEffect(() => {
     void loadProposals();
   }, [loadProposals]);
 
+  const pollBackgroundJob = useCallback(
+    (jobId: string, expectedType: 'grid-search' | 'walk-forward', consecutiveNetworkErrors = 0) => {
+      stopPolling();
+      pollTimerRef.current = window.setTimeout(async () => {
+        try {
+          const job = await botApi.getLabJobStatus(jobId);
+
+          setJobProgress(typeof job.progress === 'number' ? job.progress : 15);
+          if (job.stage) {
+            setJobStage(job.stage);
+          }
+
+          if (job.status === 'completed') {
+            stopPolling();
+            setRunningMode(null);
+            setActiveJobId(null);
+            setIsErrorFeedback(false);
+
+            const payload = (job.report || job.result) as unknown;
+
+            if (expectedType === 'grid-search' && payload) {
+              const report = payload as GridSearchReportPayload;
+              setOptReport(report);
+              setFeedback(
+                `Grid Search finalizado: ${report.totalCombinationsTested} combinaciones (máx 500), ${report.qualifiedCount} calificadas con >= ${minTrades} trades.`
+              );
+            } else if (expectedType === 'walk-forward' && payload) {
+              const report = payload as WalkForwardReportPayload;
+              setWfReport(report);
+              setFeedback(
+                `Walk-Forward completado: Eficiencia Out-of-Sample = ${report.efficiencyRatioPercent}% (Veredicto: ${report.verdict}).`
+              );
+            }
+
+            if (job.proposals && Array.isArray(job.proposals)) {
+              setProposals(job.proposals);
+            } else {
+              await loadProposals();
+            }
+            return;
+          }
+
+          if (job.status === 'failed') {
+            stopPolling();
+            setRunningMode(null);
+            setActiveJobId(null);
+            setIsErrorFeedback(true);
+            setFeedback(`Error en trabajo: ${job.error || 'El cálculo falló o expiró por timeout.'}`);
+            return;
+          }
+
+          // Still pending or running -> poll again in 3 seconds
+          pollBackgroundJob(jobId, expectedType, 0);
+        } catch (err) {
+          const nextErrCount = consecutiveNetworkErrors + 1;
+          if (nextErrCount <= 4) {
+            // Transient network hiccup or Render cold start — keep polling every 4 seconds
+            setJobStage(
+              'Reconectando con el servidor para consultar progreso (puede tardar unos segundos si Render estaba despertando)...'
+            );
+            pollBackgroundJob(jobId, expectedType, nextErrCount);
+            return;
+          }
+
+          stopPolling();
+          setRunningMode(null);
+          setActiveJobId(null);
+          setIsErrorFeedback(true);
+          setFeedback(formatLabError(err));
+        }
+      }, 3000);
+    },
+    [loadProposals, minTrades, stopPolling]
+  );
+
   const handleRunBacktest = async () => {
     setRunningMode('backtest');
     setFeedback(null);
+    setIsErrorFeedback(false);
     try {
       const res = await botApi.runBacktest({
         instId: selectedPair,
@@ -172,7 +294,8 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
         `Backtest completado con perfil [${label}] (${res.result.candlesCount} velas desde ${res.result.storageSource}).`
       );
     } catch (err) {
-      setFeedback(`Error: ${(err as Error).message}`);
+      setIsErrorFeedback(true);
+      setFeedback(formatLabError(err));
     } finally {
       setRunningMode(null);
     }
@@ -181,6 +304,7 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
   const handleCompareProfiles = async () => {
     setRunningMode('compare');
     setFeedback(null);
+    setIsErrorFeedback(false);
     try {
       const res = await botApi.compareRiskProfiles({
         instId: selectedPair,
@@ -194,7 +318,8 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
         `Comparativa completada: El perfil más rentable históricamente en ${res.instId} (${res.timeframe}) es [${bestLabel}].`
       );
     } catch (err) {
-      setFeedback(`Error: ${(err as Error).message}`);
+      setIsErrorFeedback(true);
+      setFeedback(formatLabError(err));
     } finally {
       setRunningMode(null);
     }
@@ -202,52 +327,59 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
 
   const handleApplyProfileLive = async (profile: RiskProfile) => {
     setFeedback(null);
+    setIsErrorFeedback(false);
     try {
       const res = await botApi.setRiskProfile(profile);
       setSelectedRiskProfile(profile);
       setFeedback(res.message);
       await onRefresh();
     } catch (err) {
-      setFeedback(`Error: ${(err as Error).message}`);
+      setIsErrorFeedback(true);
+      setFeedback(formatLabError(err));
     }
   };
 
   const handleRunOptimizer = async () => {
+    stopPolling();
     setRunningMode('optimizer');
     setFeedback(null);
+    setIsErrorFeedback(false);
+    setJobProgress(5);
+    setJobStage('Iniciando Grid Search en segundo plano...');
     try {
-      const res = await botApi.runOptimizer(selectedPair, minTrades);
-      setOptReport(res.report);
-      await loadProposals();
-      setFeedback(
-        `Grid Search finalizado: ${res.report.totalCombinationsTested} combinaciones (máx 500), ${res.report.qualifiedCount} calificadas con >= ${minTrades} trades.`
-      );
+      const res = await botApi.startGridSearchJob(selectedPair, minTrades);
+      setActiveJobId(res.jobId);
+      pollBackgroundJob(res.jobId, 'grid-search', 0);
     } catch (err) {
-      setFeedback(`Error: ${(err as Error).message}`);
-    } finally {
       setRunningMode(null);
+      setActiveJobId(null);
+      setIsErrorFeedback(true);
+      setFeedback(formatLabError(err));
     }
   };
 
   const handleRunWalkForward = async () => {
+    stopPolling();
     setRunningMode('walkforward');
     setFeedback(null);
+    setIsErrorFeedback(false);
+    setJobProgress(5);
+    setJobStage('Iniciando validación Walk-Forward (70/30) en segundo plano...');
     try {
-      const res = await botApi.runWalkForward(selectedPair, inSampleRatio);
-      setWfReport(res.report);
-      await loadProposals();
-      setFeedback(
-        `Walk-Forward completado: Eficiencia Out-of-Sample = ${res.report.efficiencyRatioPercent}% (Veredicto: ${res.report.verdict}).`
-      );
+      const res = await botApi.startWalkForwardJob(selectedPair, inSampleRatio);
+      setActiveJobId(res.jobId);
+      pollBackgroundJob(res.jobId, 'walk-forward', 0);
     } catch (err) {
-      setFeedback(`Error: ${(err as Error).message}`);
-    } finally {
       setRunningMode(null);
+      setActiveJobId(null);
+      setIsErrorFeedback(true);
+      setFeedback(formatLabError(err));
     }
   };
 
   const handleProposalAction = async (id: string, action: 'approve' | 'reject') => {
     setFeedback(null);
+    setIsErrorFeedback(false);
     try {
       const res =
         action === 'approve'
@@ -257,7 +389,8 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
       await loadProposals();
       await onRefresh();
     } catch (err) {
-      setFeedback(`Error: ${(err as Error).message}`);
+      setIsErrorFeedback(true);
+      setFeedback(formatLabError(err));
     }
   };
 
@@ -423,9 +556,38 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
           </div>
         </div>
 
+        {(runningMode === 'optimizer' || runningMode === 'walkforward') && (
+          <div className="rounded-lg border border-sky-500/40 bg-sky-950/20 p-4 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold text-sky-200">
+                <Loader2 className="h-4 w-4 animate-spin text-sky-400 shrink-0" />
+                <span>Procesando... (puede tardar unos minutos)</span>
+              </div>
+              <span className="font-mono text-sky-300 font-bold tabular-nums">
+                {jobProgress}% {activeJobId ? `· Job ${activeJobId.slice(0, 8)}` : ''}
+              </span>
+            </div>
+            <progress
+              value={Math.max(5, Math.min(100, jobProgress))}
+              max={100}
+              className="w-full h-2 rounded-full overflow-hidden [&::-webkit-progress-bar]:bg-slate-800 [&::-webkit-progress-value]:bg-sky-500 [&::-moz-progress-bar]:bg-sky-500"
+            />
+            <div className="text-[11px] font-mono text-slate-300">
+              {jobStage || 'Consultando progreso en Upstash Redis cada 3 segundos...'}
+            </div>
+          </div>
+        )}
+
         {feedback && (
-          <div className="rounded border border-emerald-500/40 bg-emerald-950/20 px-4 py-2.5 text-xs text-emerald-300 font-mono">
-            {feedback}
+          <div
+            className={`rounded border px-4 py-2.5 text-xs font-mono flex items-start gap-2 ${
+              isErrorFeedback
+                ? 'border-red-500/50 bg-red-950/30 text-red-300'
+                : 'border-emerald-500/40 bg-emerald-950/20 text-emerald-300'
+            }`}
+          >
+            {isErrorFeedback && <AlertTriangle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />}
+            <span>{feedback}</span>
           </div>
         )}
       </div>

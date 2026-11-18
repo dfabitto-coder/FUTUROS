@@ -204,6 +204,9 @@ export async function runBacktestSimulation(params: RunBacktestParams): Promise<
   };
 
   for (let i = warmup; i < closedCandles.length; i++) {
+    if ((i - warmup) % 1500 === 0 && i > warmup) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
     const candle = closedCandles[i];
     const windowStart = Math.max(0, i + 1 - indicatorLookback);
     const windowCandles = closedCandles.slice(windowStart, i + 1);
