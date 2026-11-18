@@ -1,6 +1,9 @@
 import { StrategyConfig, StrategyProposal } from '../types/index.ts';
-import { runBacktestSimulation } from './backtester.ts';
-import { okxRest } from '../services/okxRest.ts';
+import {
+  getCandlesCountFor30Days,
+  loadOrDownloadHistoricalCandles,
+  runBacktestSimulation,
+} from './backtester.ts';
 import { upstash } from '../services/upstashClient.ts';
 import { detectMarketRegime } from '../strategy/regimeDetector.ts';
 
@@ -36,9 +39,9 @@ export interface WalkForwardReport {
 
 /**
  * Walk-Forward Validator:
- * 1. Splits historical data into In-Sample (70%) and Out-Of-Sample (30%).
- * 2. Optimizes parameters on In-Sample data.
- * 3. Validates the winning parameters on Out-Of-Sample data.
+ * 1. Splits 30-day historical data into In-Sample (70%) and Out-Of-Sample (30%).
+ * 2. Optimizes parameters on In-Sample data (with commissions & slippage).
+ * 3. Validates the winning parameters on Out-Of-Sample data (with commissions & slippage).
  * 4. Verdict is "PASA" if Out-Of-Sample performance (Profit Factor / Return efficiency)
  *    is at least 60% of In-Sample performance.
  */
@@ -50,7 +53,12 @@ export async function runWalkForwardValidation(params: {
 }): Promise<WalkForwardReport> {
   const { userId, instId, baseConfig, inSampleRatio = 0.7 } = params;
 
-  const allCandles = await okxRest.getHistoryCandles(instId, baseConfig.executionTimeframe, 400);
+  const targetCandles = getCandlesCountFor30Days(baseConfig.executionTimeframe);
+  const { candles: allCandles } = await loadOrDownloadHistoricalCandles(
+    instId,
+    baseConfig.executionTimeframe,
+    targetCandles
+  );
   const splitIndex = Math.max(60, Math.floor(allCandles.length * inSampleRatio));
   const inSampleCandles = allCandles.slice(0, splitIndex);
   const outOfSampleCandles = allCandles.slice(Math.max(0, splitIndex - 50)); // Include 50 warmup candles

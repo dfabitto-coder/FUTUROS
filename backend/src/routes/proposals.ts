@@ -3,7 +3,11 @@ import { AuthenticatedRequest, requireAuth } from '../auth/authMiddleware.ts';
 import { upstash } from '../services/upstashClient.ts';
 import { botEngine } from '../bot/botEngine.ts';
 import { positionManager } from '../bot/positionManager.ts';
-import { runBacktestSimulation } from '../backtest/backtester.ts';
+import {
+  getCandlesCountFor30Days,
+  loadOrDownloadHistoricalCandles,
+  runBacktestSimulation,
+} from '../backtest/backtester.ts';
 import { runGridSearchOptimization } from '../backtest/optimizer.ts';
 import { runWalkForwardValidation } from '../backtest/walkForward.ts';
 import { metaController } from '../strategy/metaController.ts';
@@ -35,12 +39,15 @@ proposalsRouter.post('/backtest', async (req: AuthenticatedRequest, res: Respons
       ...profileConfig,
       ...(customParams || {}),
     };
+    const targetTf = timeframe || mergedConfig.executionTimeframe;
+    const targetCount =
+      candlesCount && candlesCount > 300 ? candlesCount : getCandlesCountFor30Days(targetTf);
 
     const result = await runBacktestSimulation({
       instId: instId || 'BTC-USDT-SWAP',
-      timeframe: timeframe || mergedConfig.executionTimeframe,
+      timeframe: targetTf,
       config: mergedConfig,
-      candlesCount: candlesCount || 300,
+      candlesCount: targetCount,
     });
 
     const profileLabel =
@@ -51,7 +58,7 @@ proposalsRouter.post('/backtest', async (req: AuthenticatedRequest, res: Respons
     await botEngine.log(
       'INFO',
       'Backtester',
-      `Backtest [${profileLabel}] completado en ${result.instId} (${result.timeframe}): PF=${result.metrics.profitFactor}, Retorno=${result.metrics.netPnlPercent}%, Winrate=${result.metrics.winratePercent}% (${result.metrics.totalTrades} trades)`
+      `Backtest [${profileLabel}] completado en ${result.instId} (${result.timeframe}, ${result.candlesCount} velas): PF=${result.metrics.profitFactor}, Retorno=${result.metrics.netPnlPercent}%, Winrate=${result.metrics.winratePercent}% (${result.metrics.totalTrades} trades, Comisiones=${result.metrics.totalFeesUsdt ?? 0} USDT, Slippage=${result.metrics.totalSlippageUsdt ?? 0} USDT)`
     );
 
     res.json({ ok: true, result, riskProfile: mergedConfig.riskProfile || 'normal' });
@@ -70,7 +77,10 @@ proposalsRouter.post('/compare-profiles', async (req: AuthenticatedRequest, res:
     const baseConfig = botEngine.getConfig();
     const targetInstId = instId || 'BTC-USDT-SWAP';
     const targetTf = timeframe || baseConfig.executionTimeframe;
-    const count = candlesCount || 300;
+    const count =
+      candlesCount && candlesCount > 300 ? candlesCount : getCandlesCountFor30Days(targetTf);
+
+    const { candles } = await loadOrDownloadHistoricalCandles(targetInstId, targetTf, count);
 
     const profiles: RiskProfile[] = ['conservador', 'normal', 'arriesgado'];
     const comparisons = [];
@@ -85,7 +95,8 @@ proposalsRouter.post('/compare-profiles', async (req: AuthenticatedRequest, res:
         instId: targetInstId,
         timeframe: targetTf,
         config: mergedConfig,
-        candlesCount: count,
+        candlesCount: candles.length,
+        candlesOverride: candles,
       });
       comparisons.push({
         profile: prof,
@@ -107,14 +118,14 @@ proposalsRouter.post('/compare-profiles', async (req: AuthenticatedRequest, res:
     await botEngine.log(
       'INFO',
       'Backtester',
-      `Comparativa de Perfiles completada en ${targetInstId} (${targetTf}): Mejor perfil histórico = ${best.label} (${best.metrics.netPnlPercent >= 0 ? '+' : ''}${best.metrics.netPnlPercent}%)`
+      `Comparativa de Perfiles completada en ${targetInstId} (${targetTf}, ${candles.length} velas): Mejor perfil histórico = ${best.label} (${best.metrics.netPnlPercent >= 0 ? '+' : ''}${best.metrics.netPnlPercent}%)`
     );
 
     res.json({
       ok: true,
       instId: targetInstId,
       timeframe: targetTf,
-      candlesCount: count,
+      candlesCount: candles.length,
       bestProfile: best.profile,
       comparisons,
     });

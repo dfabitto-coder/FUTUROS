@@ -20,11 +20,29 @@ interface Props {
   onRefresh: () => Promise<void>;
 }
 
+function getDefaultCandlesFor30Days(tf: string): number {
+  switch (tf) {
+    case '1m':
+      return 8640;
+    case '5m':
+      return 8640;
+    case '15m':
+      return 2880;
+    case '1H':
+    case '1h':
+      return 720;
+    default:
+      return 8640;
+  }
+}
+
 export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
   const { status, config } = snapshot;
   const [selectedPair, setSelectedPair] = useState(status.activeInstId || 'BTC-USDT-SWAP');
   const [timeframe, setTimeframe] = useState<string>(config.executionTimeframe);
-  const [candlesCount, setCandlesCount] = useState(300);
+  const [candlesCount, setCandlesCount] = useState(
+    getDefaultCandlesFor30Days(config.executionTimeframe)
+  );
   const [selectedRiskProfile, setSelectedRiskProfile] = useState<RiskProfile>(
     resolveActiveRiskProfile(config)
   );
@@ -51,6 +69,10 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
       losingTrades: number;
       netPnlUsdt: number;
       netPnlPercent: number;
+      totalFeesUsdt?: number;
+      totalSlippageUsdt?: number;
+      feeRatePercent?: number;
+      slippageRatePercent?: number;
       regimeDetected: string;
     };
     trades: Array<{
@@ -62,6 +84,8 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
       sz: number;
       pnlUsdt: number;
       pnlPercent: number;
+      feeUsdt?: number;
+      slippageUsdt?: number;
       exitReason: string;
     }>;
   } | null>(null);
@@ -347,7 +371,11 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
             <label className="block text-slate-400 mb-1">Timeframe</label>
             <select
               value={timeframe}
-              onChange={(e) => setTimeframe(e.target.value)}
+              onChange={(e) => {
+                const nextTf = e.target.value;
+                setTimeframe(nextTf);
+                setCandlesCount(getDefaultCandlesFor30Days(nextTf));
+              }}
               className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
             >
               <option value="1m">1m</option>
@@ -358,11 +386,11 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
           </div>
 
           <div>
-            <label className="block text-slate-400 mb-1">Velas Históricas</label>
+            <label className="block text-slate-400 mb-1">Velas Históricas (30 días)</label>
             <input
               type="number"
               min={100}
-              max={1000}
+              max={12000}
               value={candlesCount}
               onChange={(e) => setCandlesCount(Number(e.target.value))}
               className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
@@ -498,11 +526,13 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
         <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
             <h3 className="text-sm font-semibold text-slate-100">
-              Resultado del Backtest ({btResult.instId} · {btResult.timeframe} · Perfil:{' '}
+              Resultado del Backtest ({btResult.instId} · {btResult.timeframe} · {btResult.candlesCount} velas · Perfil:{' '}
               {(btResult.riskProfile || selectedRiskProfile).toUpperCase()})
             </h3>
             <span className="text-xs font-mono text-slate-400">
-              Fuente: {btResult.storageSource} · Régimen: {btResult.metrics.regimeDetected}
+              Fuente: {btResult.storageSource} · Régimen: {btResult.metrics.regimeDetected} · Comisiones:{' '}
+              {(btResult.metrics.totalFeesUsdt ?? 0).toFixed(2)} USDT ({btResult.metrics.feeRatePercent ?? 0.05}%/lado) · Slippage:{' '}
+              {(btResult.metrics.totalSlippageUsdt ?? 0).toFixed(2)} USDT ({btResult.metrics.slippageRatePercent ?? 0.03}%/lado)
             </span>
           </div>
 

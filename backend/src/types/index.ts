@@ -225,6 +225,10 @@ export interface BacktestMetrics {
   startBalance: number;
   endBalance: number;
   regimeDetected: MarketRegime;
+  totalFeesUsdt?: number;
+  totalSlippageUsdt?: number;
+  feeRatePercent?: number;
+  slippageRatePercent?: number;
 }
 
 export interface BacktestTrade {
@@ -237,6 +241,8 @@ export interface BacktestTrade {
   sz: number;
   pnlUsdt: number;
   pnlPercent: number;
+  feeUsdt?: number;
+  slippageUsdt?: number;
   exitReason: 'TP' | 'SL' | 'TRAILING_SL' | 'BREAK_EVEN' | 'OPPOSITE_SIGNAL' | 'END_OF_DATA';
 }
 

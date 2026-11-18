@@ -221,6 +221,10 @@ export const botApi = {
           losingTrades: number;
           netPnlUsdt: number;
           netPnlPercent: number;
+          totalFeesUsdt?: number;
+          totalSlippageUsdt?: number;
+          feeRatePercent?: number;
+          slippageRatePercent?: number;
           regimeDetected: MarketRegime;
         };
         equityCurve: Array<{ ts: number; equity: number; drawdownPercent: number }>;
@@ -233,6 +237,8 @@ export const botApi = {
           sz: number;
           pnlUsdt: number;
           pnlPercent: number;
+          feeUsdt?: number;
+          slippageUsdt?: number;
           exitReason: string;
         }>;
       };

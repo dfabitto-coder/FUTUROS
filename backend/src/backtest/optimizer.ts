@@ -1,6 +1,9 @@
 import { StrategyConfig, StrategyProposal } from '../types/index.ts';
-import { runBacktestSimulation } from './backtester.ts';
-import { okxRest } from '../services/okxRest.ts';
+import {
+  getCandlesCountFor30Days,
+  loadOrDownloadHistoricalCandles,
+  runBacktestSimulation,
+} from './backtester.ts';
 import { upstash } from '../services/upstashClient.ts';
 import { detectMarketRegime } from '../strategy/regimeDetector.ts';
 
@@ -28,7 +31,7 @@ export interface GridCandidateResult {
 
 /**
  * Grid Search Parameter Optimizer
- * - Maximum 500 parameter combinations.
+ * - Maximum 500 parameter combinations on 30 days of historical candles (with fees & slippage).
  * - Rejects combinations with fewer than 20 trades (configurable).
  * - Persists the winning parameter proposal in Upstash (`propuestas:<userId>`), requiring manual approval.
  */
@@ -51,8 +54,13 @@ export async function runGridSearchOptimization(params: {
   const takeProfitValues = ranges?.takeProfitValues || [2.0, 3.0, 4.5];
   const minTradesRequired = ranges?.minTradesRequired ?? 20;
 
-  // Fetch deeper candle dataset so combinations can generate >= 20 trades
-  const candles = await okxRest.getHistoryCandles(instId, baseConfig.executionTimeframe, 400);
+  // Load or download 30 days of historical candles from OKX
+  const targetCandles = getCandlesCountFor30Days(baseConfig.executionTimeframe);
+  const { candles } = await loadOrDownloadHistoricalCandles(
+    instId,
+    baseConfig.executionTimeframe,
+    targetCandles
+  );
   const regime = detectMarketRegime(candles).regime;
 
   const combinations: Array<{
@@ -101,8 +109,7 @@ export async function runGridSearchOptimization(params: {
       candlesOverride: candles,
     });
 
-    // Scale simulated trade count across 6-month horizon equivalent if sample window is 400 candles
-    const projectedTrades = Math.max(sim.metrics.totalTrades, Math.round(sim.metrics.totalTrades * 3.5));
+    const projectedTrades = sim.metrics.totalTrades;
     const qualified = projectedTrades >= minTradesRequired;
 
     results.push({

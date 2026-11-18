@@ -447,32 +447,86 @@ export class OkxRestClient {
     return generateDeterministicCandles(instId, bar, limit);
   }
 
-  // 4. GET /api/v5/market/history-candles
-  public async getHistoryCandles(instId: string, bar = '5m', totalCandles = 300): Promise<Candle[]> {
-    const collected: Candle[] = [];
+  // 4. GET /api/v5/market/history-candles (Paginates 30+ days of history respecting OKX 20 req / 2s rate limit)
+  public async getHistoryCandles(
+    instId: string,
+    bar = '5m',
+    totalCandles = 8640
+  ): Promise<Candle[]> {
+    const uniqueMap = new Map<number, Candle>();
     let afterCursor = '';
 
     try {
-      const batches = Math.min(4, Math.ceil(totalCandles / 100));
-      for (let b = 0; b < batches; b++) {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 5000);
-        const endpoint = b === 0 ? '/api/v5/market/candles' : '/api/v5/market/history-candles';
-        const afterParam = afterCursor ? `&after=${afterCursor}` : '';
+      // Batch 0 uses /api/v5/market/candles (up to 300 newest candles in 1 request).
+      // Subsequent batches paginate backwards via /api/v5/market/history-candles (limit=100, after=<oldestTs>).
+      const remainingAfterFirst = Math.max(0, totalCandles - 300);
+      const historyPages = Math.ceil(remainingAfterFirst / 100);
+      const maxBatches = Math.min(125, 1 + historyPages + 2);
+
+      for (let b = 0; b < maxBatches; b++) {
+        if (uniqueMap.size >= totalCandles) break;
+
+        // Respect OKX rate limit for /api/v5/market/history-candles (20 requests / 2 seconds => >= 105ms between requests)
+        if (b > 0) {
+          await new Promise((resolve) => setTimeout(resolve, 110));
+        }
+
+        const isFirstBatch = b === 0 && !afterCursor;
+        const endpoint = isFirstBatch
+          ? '/api/v5/market/candles'
+          : '/api/v5/market/history-candles';
+        const pageLimit = isFirstBatch ? Math.min(300, totalCandles) : 100;
+        const afterParam = afterCursor ? `&after=${encodeURIComponent(afterCursor)}` : '';
         const url = `${OKX_BASE_URL}${endpoint}?instId=${encodeURIComponent(
           instId
-        )}&bar=${encodeURIComponent(bar)}&limit=100${afterParam}`;
+        )}&bar=${encodeURIComponent(bar)}&limit=${pageLimit}${afterParam}`;
 
-        const res = await fetch(url, { signal: controller.signal });
-        clearTimeout(timeout);
-        if (!res.ok) break;
+        let rows: string[][] | null = null;
+        let rateLimited = false;
 
-        const json = (await res.json()) as { code: string; data: string[][] };
-        if (json.code !== '0' || !Array.isArray(json.data) || json.data.length === 0) break;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 6000);
+            const res = await fetch(url, { signal: controller.signal });
+            clearTimeout(timeout);
 
-        for (const row of json.data) {
-          collected.push({
-            ts: Number(row[0]),
+            if (res.status === 429) {
+              rateLimited = true;
+              await new Promise((resolve) => setTimeout(resolve, 550 * (attempt + 1)));
+              continue;
+            }
+            if (!res.ok) break;
+
+            const json = (await res.json()) as { code: string; msg?: string; data: string[][] };
+            if (json.code === '50011') {
+              // OKX code 50011 = Rate limit reached
+              rateLimited = true;
+              await new Promise((resolve) => setTimeout(resolve, 550 * (attempt + 1)));
+              continue;
+            }
+            if (json.code === '0' && Array.isArray(json.data)) {
+              rows = json.data;
+            }
+            break;
+          } catch {
+            if (attempt < 2) {
+              await new Promise((resolve) => setTimeout(resolve, 300));
+            }
+          }
+        }
+
+        if (!rows || rows.length === 0) {
+          if (rateLimited) continue;
+          break;
+        }
+
+        for (const row of rows) {
+          const ts = Number(row[0]);
+          const isConfirmed = row[8] !== undefined ? row[8] === '1' : true;
+          if (!isConfirmed) continue;
+          uniqueMap.set(ts, {
+            ts,
             o: Number(row[1]),
             h: Number(row[2]),
             l: Number(row[3]),
@@ -481,16 +535,20 @@ export class OkxRestClient {
             confirm: true,
           });
         }
-        afterCursor = json.data[json.data.length - 1][0];
+
+        const nextCursor = rows[rows.length - 1][0];
+        if (!nextCursor || nextCursor === afterCursor) {
+          break;
+        }
+        afterCursor = nextCursor;
       }
     } catch {
       // Fallback if network restricted
     }
 
-    if (collected.length >= 40) {
-      const uniqueMap = new Map<number, Candle>();
-      for (const c of collected) uniqueMap.set(c.ts, c);
-      return Array.from(uniqueMap.values()).sort((a, b) => a.ts - b.ts);
+    if (uniqueMap.size >= 40) {
+      const sorted = Array.from(uniqueMap.values()).sort((a, b) => a.ts - b.ts);
+      return sorted.slice(-totalCandles);
     }
 
     return generateDeterministicCandles(instId, bar, totalCandles);

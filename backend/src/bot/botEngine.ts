@@ -119,19 +119,8 @@ export class BotEngine {
       }
     }
 
-    // Reconcile open positions with OKX API
-    await this.reconcilePositionsWithOkx();
-
-    // Pre-warm candles for active pair and watchlist
-    for (const pair of this.watchlist.slice(0, 4)) {
-      await strategyEngine.ensurePairInitialized(
-        pair,
-        this.config.executionTimeframe,
-        this.config.confirmationTimeframe
-      );
-    }
-
-    // Start OKX WebSocket listener
+    // Start OKX WebSocket listener immediately
+    okxWs.removeAllListeners('candle');
     okxWs.on('candle', ({ instId, candle }: { instId: string; timeframe: string; candle: Candle }) => {
       void this.onCandleTick(instId, candle);
     });
@@ -144,14 +133,33 @@ export class BotEngine {
     }, 5000);
 
     await this.persistState();
-    await telegramNotifier.notify(
-      this.activeUserId,
-      'lifecycle',
-      'Arranque Autónomo y Reconciliación Completados',
-      `Estado activo: ${this.state} | Modo: ${this.mode.toUpperCase()} | AUTO_START_ON_BOOT: ${
-        autoStartOnBoot ? 'ON' : 'OFF'
-      } | Posiciones activas: ${positionManager.getOpenPositions().length}`
-    );
+
+    // Run OKX position reconciliation, candle pre-warming, and startup Telegram notification in background
+    void (async () => {
+      try {
+        await this.reconcilePositionsWithOkx();
+        await Promise.all(
+          this.watchlist.slice(0, 4).map((pair) =>
+            strategyEngine.ensurePairInitialized(
+              pair,
+              this.config.executionTimeframe,
+              this.config.confirmationTimeframe
+            )
+          )
+        );
+        this.broadcastSnapshot();
+        await telegramNotifier.notify(
+          this.activeUserId,
+          'lifecycle',
+          'Arranque Autónomo y Reconciliación Completados',
+          `Estado activo: ${this.state} | Modo: ${this.mode.toUpperCase()} | AUTO_START_ON_BOOT: ${
+            autoStartOnBoot ? 'ON' : 'OFF'
+          } | Posiciones activas: ${positionManager.getOpenPositions().length}`
+        );
+      } catch {
+        // Ignore background warmup errors
+      }
+    })();
   }
 
   private async reconcilePositionsWithOkx(): Promise<void> {
