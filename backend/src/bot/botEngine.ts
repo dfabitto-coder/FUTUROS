@@ -47,6 +47,7 @@ export class BotEngine {
   private activeUserEmail = 'operator@bot-okx.io';
   private lastError: string | null = null;
   private lastReconcileTs = 0;
+  private lastStrategySwitchTs = 0;
   private monitorInterval: NodeJS.Timeout | null = null;
   private isShuttingDown = false;
 
@@ -393,8 +394,14 @@ export class BotEngine {
     );
     const openPosForPair = positionManager.getPositionByInstId(instId) || null;
 
-    // Autonomous Regime-Based Strategy Adaptation when no positions are open
-    if (positionManager.getOpenPositions().length === 0) {
+    // Autonomous Regime-Based Strategy Adaptation when no positions are open.
+    // Evaluated ONLY on the active benchmark pair (activeInstId) with a 15-minute cooldown
+    // so that 6 watchlist pairs closing their 5m candle at the same second do not fight each other and spam Telegram.
+    if (
+      instId === this.activeInstId &&
+      positionManager.getOpenPositions().length === 0 &&
+      Date.now() - this.lastStrategySwitchTs >= 15 * 60 * 1000
+    ) {
       const detectedRegime = strategyEngine.getActiveRegime(instId);
       const regimeMap: Record<
         string,
@@ -407,6 +414,7 @@ export class BotEngine {
       };
       const recommended = regimeMap[detectedRegime];
       if (recommended && recommended.id !== this.config.activeStrategyId) {
+        this.lastStrategySwitchTs = Date.now();
         const autoPropId = `AUTO-${Date.now().toString(36).toUpperCase()}`;
         await this.applyAutonomousStrategySwitch({
           userId: this.activeUserId,

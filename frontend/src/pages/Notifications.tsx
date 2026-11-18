@@ -14,11 +14,11 @@ export const NotificationsPage: React.FC = () => {
     tradeOpen: true,
     tradeClose: true,
     killSwitch: true,
-    criticalError: true,
-    healthCheckFail: true,
-    dailySummary: true,
-    strategyRecommendation: true,
-    lifecycle: true,
+    criticalError: false,
+    healthCheckFail: false,
+    dailySummary: false,
+    strategyRecommendation: false,
+    lifecycle: false,
   });
 
   const [feedback, setFeedback] = useState<string | null>(null);

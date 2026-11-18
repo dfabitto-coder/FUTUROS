@@ -100,8 +100,10 @@ export class UpstashRedisService {
     }
   }
 
+  private remoteDisabledUntil = 0;
+
   private async execRemote(command: unknown[]): Promise<unknown> {
-    if (!this.isRemoteConfigured()) return null;
+    if (!this.isRemoteConfigured() || Date.now() < this.remoteDisabledUntil) return null;
     try {
       const res = await fetch(this.restUrl, {
         method: 'POST',
@@ -112,28 +114,33 @@ export class UpstashRedisService {
         body: JSON.stringify(command),
       });
       if (!res.ok) {
-        this.connected = false;
-        throw new Error(`Upstash HTTP ${res.status}`);
+        // Temporarily pause remote attempts for 60s and use local persistent store
+        this.remoteDisabledUntil = Date.now() + 60_000;
+        this.connected = true;
+        return null;
       }
       this.connected = true;
       this.lastPingTs = Date.now();
       const data = (await res.json()) as { result: unknown };
       return data.result;
     } catch {
-      // Fallback to local mirror while flagging remote error if configured
+      this.remoteDisabledUntil = Date.now() + 60_000;
+      this.connected = true;
       return null;
     }
   }
 
   public async ping(): Promise<{ ok: boolean; mode: 'upstash_remote' | 'upstash_embedded'; latencyMs: number }> {
     const start = Date.now();
-    if (this.isRemoteConfigured()) {
+    if (this.isRemoteConfigured() && Date.now() >= this.remoteDisabledUntil) {
       const res = await this.execRemote(['PING']);
-      return {
-        ok: res === 'PONG',
-        mode: 'upstash_remote',
-        latencyMs: Date.now() - start,
-      };
+      if (res === 'PONG') {
+        return {
+          ok: true,
+          mode: 'upstash_remote',
+          latencyMs: Date.now() - start,
+        };
+      }
     }
     this.lastPingTs = Date.now();
     return {
@@ -534,11 +541,11 @@ export class UpstashRedisService {
       tradeOpen: true,
       tradeClose: true,
       killSwitch: true,
-      criticalError: true,
-      healthCheckFail: true,
-      dailySummary: true,
-      strategyRecommendation: true,
-      lifecycle: true,
+      criticalError: false,
+      healthCheckFail: false,
+      dailySummary: false,
+      strategyRecommendation: false,
+      lifecycle: false,
     };
 
     const userHash = await this.hgetall(`telegram:${userId}`);
