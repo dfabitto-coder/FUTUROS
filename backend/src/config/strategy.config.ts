@@ -198,3 +198,8 @@ export const DEFAULT_INSTRUMENTS: Record<string, InstrumentInfo> = {
 export function getSectorForInstrument(instId: string): Sector {
   return SECTOR_MAP[instId] || 'L1';
 }
+
+export function getContractValue(instId: string): number {
+  const ctVal = DEFAULT_INSTRUMENTS[instId]?.ctVal;
+  return ctVal && ctVal > 0 ? ctVal : 1;
+}

@@ -15,6 +15,7 @@ import {
 import {
   DEFAULT_STRATEGY_CONFIG,
   DEFAULT_WATCHLIST,
+  getContractValue,
   getSectorForInstrument,
   RISK_PROFILES,
 } from '../config/strategy.config.ts';
@@ -45,6 +46,7 @@ export class BotEngine {
   private activeUserId = 'usr_admin_default';
   private activeUserEmail = 'operator@bot-okx.io';
   private lastError: string | null = null;
+  private lastReconcileTs = 0;
   private monitorInterval: NodeJS.Timeout | null = null;
   private isShuttingDown = false;
 
@@ -139,7 +141,7 @@ export class BotEngine {
       try {
         await this.reconcilePositionsWithOkx();
         await Promise.all(
-          this.watchlist.slice(0, 4).map((pair) =>
+          this.watchlist.map((pair) =>
             strategyEngine.ensurePairInitialized(
               pair,
               this.config.executionTimeframe,
@@ -398,9 +400,10 @@ export class BotEngine {
         string,
         { id: StrategyConfig['activeStrategyId']; name: string } | undefined
       > = {
-        TREND: { id: 'ema_rsi', name: 'EMA(20/50) Crossover + RSI(14)' },
+        TRENDING_UP: { id: 'ema_rsi', name: 'EMA(20/50) Crossover + RSI(14)' },
+        TRENDING_DOWN: { id: 'ema_rsi', name: 'EMA(20/50) Crossover + RSI(14)' },
         RANGING: { id: 'mean_reversion', name: 'Bollinger + RSI Mean Reversion' },
-        VOLATILE_BREAKOUT: { id: 'bollinger_trend', name: 'Bollinger Volatility Breakout' },
+        HIGH_VOLATILITY: { id: 'bollinger_trend', name: 'Bollinger Volatility Breakout' },
       };
       const recommended = regimeMap[detectedRegime];
       if (recommended && recommended.id !== this.config.activeStrategyId) {
@@ -479,6 +482,7 @@ export class BotEngine {
         config: this.config,
         balance,
         openPositions: positionManager.getOpenPositions(),
+        instId,
         entryPx: signal.entryPx,
         stopLossPx: signal.stopLossPx,
         sz: signal.sz,
@@ -719,6 +723,12 @@ export class BotEngine {
     }
 
     if (this.state !== 'RUNNING' && this.state !== 'PAUSED') return;
+
+    // Periodic reconciliation with OKX (every 20s) so positions closed on OKX by SL/TP or manually are synced automatically
+    if (Date.now() - this.lastReconcileTs >= 20_000) {
+      this.lastReconcileTs = Date.now();
+      await this.reconcilePositionsWithOkx();
+    }
 
     const balance = await okxRest.getAccountBalance(
       this.activeUserId,
@@ -1115,7 +1125,7 @@ export class BotEngine {
       okxRest.getAccountConfig(this.activeUserId, this.mode),
     ]);
     const totalOpenRiskUsdt = openPositions.reduce(
-      (sum, p) => sum + Math.abs(p.avgPx - p.stopLossPx) * p.sz,
+      (sum, p) => sum + Math.abs(p.avgPx - p.stopLossPx) * p.sz * getContractValue(p.instId),
       0
     );
     const portfolioRiskPercent =

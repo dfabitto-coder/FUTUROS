@@ -21,6 +21,7 @@ import { upstash } from '../services/upstashClient.ts';
 export class StrategyEngine {
   private candlesByPair: Map<string, Candle[]> = new Map();
   private htfCandlesByPair: Map<string, Candle[]> = new Map();
+  private htfLastFetchTsByPair: Map<string, number> = new Map();
   private lastTradeTsByPair: Map<string, number> = new Map();
   private lastSignalByPair: Map<string, StrategySignalOutput> = new Map();
 
@@ -35,15 +36,28 @@ export class StrategyEngine {
   ): Promise<Candle[]> {
     let execCandles = this.candlesByPair.get(instId);
     if (!execCandles || execCandles.length < 60) {
-      execCandles = await okxRest.getCandles(instId, executionTf, 140);
-      this.candlesByPair.set(instId, execCandles);
-      await upstash.cacheCandles(instId, executionTf, execCandles);
+      const fetchedExec = await okxRest.getCandles(instId, executionTf, 140, false);
+      if (fetchedExec.length > 0) {
+        execCandles = fetchedExec;
+        this.candlesByPair.set(instId, execCandles);
+        await upstash.cacheCandles(instId, executionTf, execCandles);
+      } else {
+        execCandles = execCandles || [];
+      }
     }
 
     let htfCandles = this.htfCandlesByPair.get(instId);
-    if (!htfCandles || htfCandles.length < 55) {
-      htfCandles = await okxRest.getCandles(instId, confirmationTf, 80);
-      this.htfCandlesByPair.set(instId, htfCandles);
+    const lastHtfFetch = this.htfLastFetchTsByPair.get(instId) || 0;
+    const htfStale = Date.now() - lastHtfFetch >= 5 * 60 * 1000; // Refresh 1H candles every 5 minutes
+
+    if (!htfCandles || htfCandles.length < 55 || htfStale) {
+      const fetchedHtf = await okxRest.getCandles(instId, confirmationTf, 80, false);
+      if (fetchedHtf.length > 0) {
+        htfCandles = fetchedHtf;
+        this.htfCandlesByPair.set(instId, htfCandles);
+        this.htfLastFetchTsByPair.set(instId, Date.now());
+        await upstash.cacheCandles(instId, confirmationTf, htfCandles);
+      }
     }
 
     return execCandles;

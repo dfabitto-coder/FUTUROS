@@ -1,4 +1,5 @@
 import { AccountBalance, Position, StrategyConfig, TradingMode } from '../types/index.ts';
+import { getContractValue } from '../config/strategy.config.ts';
 
 /**
  * RiskGuard validates account-level and single-order safety invariants
@@ -10,11 +11,13 @@ export class RiskGuard {
     config: StrategyConfig;
     balance: AccountBalance;
     openPositions: Position[];
+    instId?: string;
+    ctVal?: number;
     entryPx: number;
     stopLossPx: number;
     sz: number;
   }): { allowed: boolean; reason?: string } {
-    const { mode, config, balance, openPositions, entryPx, stopLossPx, sz } = params;
+    const { mode, config, balance, openPositions, instId, ctVal, entryPx, stopLossPx, sz } = params;
 
     if (sz <= 0 || entryPx <= 0 || stopLossPx <= 0) {
       return { allowed: false, reason: 'Tamaño o precios de orden inválidos (<= 0).' };
@@ -30,8 +33,10 @@ export class RiskGuard {
       };
     }
 
-    // Check available margin
-    const notionalUsdt = sz * entryPx;
+    const contractVal = ctVal && ctVal > 0 ? ctVal : instId ? getContractValue(instId) : 1;
+
+    // Check available margin (sz is in OKX contracts, multiply by ctVal for base asset quantity)
+    const notionalUsdt = sz * contractVal * entryPx;
     const estimatedMargin = notionalUsdt / 5; // 5x isolated reference
     if (estimatedMargin > balance.availEqUsdt * 0.8) {
       return {
@@ -40,11 +45,12 @@ export class RiskGuard {
       };
     }
 
-    // Check aggregate portfolio risk across all open positions + new order
+    // Check aggregate portfolio risk across all open positions + new order (accounting for ctVal)
     const currentOpenRiskUsdt = openPositions.reduce((sum, p) => {
-      return sum + Math.abs(p.avgPx - p.stopLossPx) * p.sz;
+      const posCtVal = getContractValue(p.instId);
+      return sum + Math.abs(p.avgPx - p.stopLossPx) * p.sz * posCtVal;
     }, 0);
-    const newOrderRiskUsdt = Math.abs(entryPx - stopLossPx) * sz;
+    const newOrderRiskUsdt = Math.abs(entryPx - stopLossPx) * sz * contractVal;
     const totalRiskPercent =
       balance.totalEqUsdt > 0
         ? ((currentOpenRiskUsdt + newOrderRiskUsdt) / balance.totalEqUsdt) * 100

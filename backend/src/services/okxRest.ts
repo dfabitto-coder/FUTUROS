@@ -8,7 +8,11 @@ import {
   Position,
   TradingMode,
 } from '../types/index.ts';
-import { DEFAULT_INSTRUMENTS, getSectorForInstrument } from '../config/strategy.config.ts';
+import {
+  DEFAULT_INSTRUMENTS,
+  getContractValue,
+  getSectorForInstrument,
+} from '../config/strategy.config.ts';
 import { roundPriceToTick } from '../strategy/indicators.ts';
 import { getOkxTimestamp, signOkxRequest } from '../utils/signature.ts';
 import { upstash } from './upstashClient.ts';
@@ -317,7 +321,10 @@ export class OkxRestClient {
 
     // Fallback display when OKX keys are not configured yet
     const unrealizedPnlUsdt = openPositions.reduce((sum, p) => sum + p.upl, 0);
-    const frozenUsdt = openPositions.reduce((sum, p) => sum + (p.sz * p.avgPx) / 5, 0);
+    const frozenUsdt = openPositions.reduce(
+      (sum, p) => sum + (p.sz * getContractValue(p.instId) * p.avgPx) / 5,
+      0
+    );
     const totalEqUsdt = this.demoSimBalanceUsdt + dailyStats.pnlUsdt + unrealizedPnlUsdt;
     const availEqUsdt = Math.max(0, totalEqUsdt - frozenUsdt);
 
@@ -412,8 +419,13 @@ export class OkxRestClient {
     return { fromExchange: false, error: res.error, positions: [] };
   }
 
-  // 3. GET /api/v5/market/candles
-  public async getCandles(instId: string, bar = '5m', limit = 120): Promise<Candle[]> {
+  // 3. GET /api/v5/market/candles (Never injects synthetic candles on live/WebSocket ticks; uses cached real candles on transient error)
+  public async getCandles(
+    instId: string,
+    bar = '5m',
+    limit = 120,
+    allowSyntheticFallback = false
+  ): Promise<Candle[]> {
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 5000);
@@ -442,7 +454,16 @@ export class OkxRestClient {
         }
       }
     } catch {
-      // Fall through to deterministic generator if offline
+      // Transient network timeout: check cached real candles in Upstash before anything else
+    }
+
+    const cachedReal = await upstash.getCachedCandles(instId, bar);
+    if (cachedReal && cachedReal.length > 0) {
+      return cachedReal.slice(-limit);
+    }
+
+    if (!allowSyntheticFallback) {
+      return [];
     }
     return generateDeterministicCandles(instId, bar, limit);
   }
@@ -872,7 +893,7 @@ export class OkxRestClient {
         let confirmedState: OrderRecord['state'] = 'pending';
         let fillPx = params.entryPx;
         let fillSz = validSz;
-        let fillFee = Number((validSz * params.entryPx * 0.0005).toFixed(4));
+        let fillFee = Number((validSz * inst.ctVal * params.entryPx * 0.0005).toFixed(4));
 
         for (let attempt = 0; attempt < 3; attempt++) {
           const details = await this.getOrderDetailsFromExchange({
@@ -984,6 +1005,70 @@ export class OkxRestClient {
     }
 
     return { ok: false, error: lastError || 'Error cerrando posición en OKX' };
+  }
+
+  /**
+   * Updates the active Stop-Loss trigger price on OKX when Break-Even or Trailing Stop moves `stopLossPx`.
+   * Queries pending algo orders (`GET /api/v5/trade/orders-algo-pending`) and calls `POST /api/v5/trade/amend-algos`.
+   */
+  public async amendPositionStopLossOnExchange(params: {
+    userId: string;
+    mode: TradingMode;
+    instId: string;
+    posSide: 'long' | 'short';
+    newStopLossPx: number;
+  }): Promise<{ ok: boolean; amendedAlgoId?: string }> {
+    try {
+      const inst = await this.getInstrumentInfo(params.instId);
+      const validSlPx = roundPriceToTick(params.newStopLossPx, inst.tickSz);
+
+      for (const ordType of ['oco', 'conditional']) {
+        const pendingRes = await this.requestPrivate<
+          Array<{
+            algoId: string;
+            instId: string;
+            posSide?: string;
+            slTriggerPx?: string;
+          }>
+        >(
+          params.userId,
+          params.mode,
+          'GET',
+          `/api/v5/trade/orders-algo-pending?instType=SWAP&instId=${encodeURIComponent(
+            params.instId
+          )}&ordType=${ordType}`
+        );
+
+        if (pendingRes.ok && Array.isArray(pendingRes.data) && pendingRes.data.length > 0) {
+          const matchingAlgo =
+            pendingRes.data.find(
+              (a) => !a.posSide || a.posSide === 'net' || a.posSide === params.posSide
+            ) || pendingRes.data[0];
+
+          if (matchingAlgo?.algoId) {
+            const amendRes = await this.requestPrivate(
+              params.userId,
+              params.mode,
+              'POST',
+              '/api/v5/trade/amend-algos',
+              {
+                instId: params.instId,
+                algoId: matchingAlgo.algoId,
+                newSlTriggerPx: String(validSlPx),
+                newSlOrdPx: '-1',
+                newSlTriggerPxType: 'last',
+              }
+            );
+            if (amendRes.ok) {
+              return { ok: true, amendedAlgoId: matchingAlgo.algoId };
+            }
+          }
+        }
+      }
+    } catch {
+      // Local tick monitor continues to enforce the updated stopLossPx
+    }
+    return { ok: false };
   }
 
   // 9. GET /api/v5/trade/orders-history

@@ -122,9 +122,9 @@ export class OkxWebSocketService extends EventEmitter {
     if (this.fallbackTickerInterval) clearInterval(this.fallbackTickerInterval);
     this.fallbackTickerInterval = setInterval(async () => {
       if (this.shuttingDown || this.simulatedDisconnectMode) return;
-      // Keep stream alive and emit latest candle ticks
-      for (const instId of this.watchlist.slice(0, 4)) {
-        const candles = await okxRest.getCandles(instId, this.timeframe, 3);
+      // Keep stream alive and emit latest real candle ticks across the full watchlist
+      for (const instId of this.watchlist) {
+        const candles = await okxRest.getCandles(instId, this.timeframe, 3, false);
         if (candles.length > 0) {
           this.connected = true;
           this.disconnectedSinceTs = null;

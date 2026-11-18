@@ -4,7 +4,7 @@ import {
   StrategyConfig,
   TradingMode,
 } from '../types/index.ts';
-import { getSectorForInstrument } from '../config/strategy.config.ts';
+import { getContractValue, getSectorForInstrument } from '../config/strategy.config.ts';
 import { okxRest } from '../services/okxRest.ts';
 import { upstash } from '../services/upstashClient.ts';
 
@@ -18,9 +18,9 @@ export interface PositionCloseEvent {
 }
 
 /**
- * PositionManager maintains active positions, computes live unrealized P&L,
- * updates Break-Even (moves SL to entry price) and Trailing Stop, and handles
- * individual manual close as well as the Panic Close All action.
+ * PositionManager maintains active positions, computes live unrealized P&L (multiplying by ctVal),
+ * updates Break-Even (moves SL to entry price) and Trailing Stop both locally and on OKX,
+ * and handles individual manual close as well as the Panic Close All action.
  */
 export class PositionManager {
   private positions: Map<string, Position> = new Map();
@@ -82,8 +82,8 @@ export class PositionManager {
 
   /**
    * Evaluates price tick against open positions for:
-   * 1. Break-Even activation (moves SL to entry price when gain >= breakEvenTriggerPercent)
-   * 2. Trailing Stop adjustment (moves SL in favor of price by trailingStopPercent)
+   * 1. Break-Even activation (moves SL to entry price when gain >= breakEvenTriggerPercent and amends SL on OKX)
+   * 2. Trailing Stop adjustment (moves SL in favor of price by trailingStopPercent and amends SL on OKX)
    * 3. Stop-Loss / Take-Profit execution
    */
   public async evaluatePriceTick(params: {
@@ -102,9 +102,13 @@ export class PositionManager {
     for (const pos of Array.from(this.positions.values())) {
       if (pos.instId !== instId) continue;
 
+      const ctVal = getContractValue(pos.instId);
+      const baseSz = pos.sz * ctVal;
       pos.markPx = markPx;
+      let slChangedOnThisTick = false;
+
       if (pos.side === 'long') {
-        pos.upl = Number(((markPx - pos.avgPx) * pos.sz).toFixed(2));
+        pos.upl = Number(((markPx - pos.avgPx) * baseSz).toFixed(2));
         pos.uplRatio = Number((((markPx - pos.avgPx) / pos.avgPx) * 100).toFixed(2));
         pos.highestPx = Math.max(pos.highestPx, markPx);
 
@@ -118,6 +122,7 @@ export class PositionManager {
         ) {
           pos.stopLossPx = pos.avgPx;
           pos.breakEvenActivated = true;
+          slChangedOnThisTick = true;
           updatedStopLogs.push(
             `Break-Even activado en ${pos.instId} (LONG): Stop-Loss movido a precio de entrada (${pos.avgPx}).`
           );
@@ -131,10 +136,21 @@ export class PositionManager {
           if (candidateSl > pos.stopLossPx) {
             pos.stopLossPx = candidateSl;
             pos.trailingActivated = true;
+            slChangedOnThisTick = true;
             updatedStopLogs.push(
               `Trailing Stop actualizado en ${pos.instId} (LONG): nuevo SL=${pos.stopLossPx} (máx=${pos.highestPx}).`
             );
           }
+        }
+
+        if (slChangedOnThisTick) {
+          void okxRest.amendPositionStopLossOnExchange({
+            userId,
+            mode: pos.mode,
+            instId: pos.instId,
+            posSide: pos.side,
+            newStopLossPx: pos.stopLossPx,
+          });
         }
 
         // Check SL / TP triggers
@@ -157,7 +173,7 @@ export class PositionManager {
         }
       } else {
         // SHORT
-        pos.upl = Number(((pos.avgPx - markPx) * pos.sz).toFixed(2));
+        pos.upl = Number(((pos.avgPx - markPx) * baseSz).toFixed(2));
         pos.uplRatio = Number((((pos.avgPx - markPx) / pos.avgPx) * 100).toFixed(2));
         pos.lowestPx = Math.min(pos.lowestPx, markPx);
 
@@ -170,6 +186,7 @@ export class PositionManager {
         ) {
           pos.stopLossPx = pos.avgPx;
           pos.breakEvenActivated = true;
+          slChangedOnThisTick = true;
           updatedStopLogs.push(
             `Break-Even activado en ${pos.instId} (SHORT): Stop-Loss movido a precio de entrada (${pos.avgPx}).`
           );
@@ -182,10 +199,21 @@ export class PositionManager {
           if (candidateSl < pos.stopLossPx) {
             pos.stopLossPx = candidateSl;
             pos.trailingActivated = true;
+            slChangedOnThisTick = true;
             updatedStopLogs.push(
               `Trailing Stop actualizado en ${pos.instId} (SHORT): nuevo SL=${pos.stopLossPx} (mín=${pos.lowestPx}).`
             );
           }
+        }
+
+        if (slChangedOnThisTick) {
+          void okxRest.amendPositionStopLossOnExchange({
+            userId,
+            mode: pos.mode,
+            instId: pos.instId,
+            posSide: pos.side,
+            newStopLossPx: pos.stopLossPx,
+          });
         }
 
         if (markPx >= pos.stopLossPx) {
@@ -227,11 +255,13 @@ export class PositionManager {
       posSide: pos.side,
     });
 
+    const ctVal = getContractValue(pos.instId);
+    const baseSz = pos.sz * ctVal;
     const exitPx = exitPxOverride || pos.markPx || pos.avgPx;
     const pnlUsdt = Number(
       (pos.side === 'long'
-        ? (exitPx - pos.avgPx) * pos.sz
-        : (pos.avgPx - exitPx) * pos.sz
+        ? (exitPx - pos.avgPx) * baseSz
+        : (pos.avgPx - exitPx) * baseSz
       ).toFixed(2)
     );
     const pnlPercent = Number(
@@ -253,7 +283,7 @@ export class PositionManager {
       state: 'filled',
       pnl: pnlUsdt,
       pnlPercent,
-      fee: Number((pos.sz * exitPx * 0.0005).toFixed(4)),
+      fee: Number((baseSz * exitPx * 0.0005).toFixed(4)),
       reason,
       mode: pos.mode,
       strategyId: pos.strategyId,

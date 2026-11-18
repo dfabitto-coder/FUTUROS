@@ -1,7 +1,10 @@
 import { StrategyConfig, StrategyProposal } from '../types/index.ts';
-import { runBacktestSimulation } from '../backtest/backtester.ts';
+import {
+  getCandlesCountFor30Days,
+  loadOrDownloadHistoricalCandles,
+  runBacktestSimulation,
+} from '../backtest/backtester.ts';
 import { detectMarketRegime } from './regimeDetector.ts';
-import { okxRest } from '../services/okxRest.ts';
 import { telegramNotifier } from '../services/telegramNotifier.ts';
 import { botEngine } from '../bot/botEngine.ts';
 
@@ -17,7 +20,7 @@ const STRATEGY_POOL: Array<{
 export class StrategyMetaController {
   /**
    * 100% Autonomous Meta-Controller (Modo Desatendido):
-   * - Evaluates all strategies in the pool on historical candles of the active pair.
+   * - Evaluates all strategies in the pool on 30 days of historical candles of the active pair (including ctVal, fees & slippage).
    * - Detects the current Market Regime with ADX & Bollinger Bandwidth.
    * - Selects the strategy with the best Profit Factor in that regime.
    * - Does NOT create PENDING proposals. Instead, applies the winning strategy
@@ -42,7 +45,12 @@ export class StrategyMetaController {
     }>;
     proposal: StrategyProposal;
   }> {
-    const candles = await okxRest.getHistoryCandles(instId, baseConfig.executionTimeframe, 280);
+    const targetCandles = getCandlesCountFor30Days(baseConfig.executionTimeframe);
+    const { candles } = await loadOrDownloadHistoricalCandles(
+      instId,
+      baseConfig.executionTimeframe,
+      targetCandles
+    );
     const regimeAnalysis = detectMarketRegime(candles);
 
     const rankings: Array<{
