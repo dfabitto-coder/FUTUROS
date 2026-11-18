@@ -9,16 +9,6 @@ import { upstash } from './upstashClient.ts';
 
 export type TelegramEventType = keyof TelegramEventPreferences;
 
-const MANDATORY_AUTONOMOUS_EVENTS: Set<TelegramEventType> = new Set([
-  'tradeOpen',
-  'tradeClose',
-  'strategyRecommendation',
-  'killSwitch',
-  'criticalError',
-  'healthCheckFail',
-  'lifecycle',
-]);
-
 export class TelegramNotifierService {
   public async isConfigured(userId = 'usr_admin_default'): Promise<boolean> {
     const config = await upstash.getDecryptedTelegramConfig(userId);
@@ -29,7 +19,7 @@ export class TelegramNotifierService {
 
   /**
    * Sends a message to Telegram using POST https://api.telegram.org/bot<TOKEN>/sendMessage
-   * In 100% Unattended Mode, all important events are sent whenever Telegram is configured.
+   * Respects user-configured event toggles in Ajustes (config.events[eventType]).
    */
   public async notify(
     userId: string,
@@ -46,7 +36,7 @@ export class TelegramNotifierService {
       if (!token || !chatId) {
         return { sent: false, reason: 'Telegram credentials not configured' };
       }
-      if (!MANDATORY_AUTONOMOUS_EVENTS.has(eventType) && !config.events[eventType]) {
+      if (config.events && config.events[eventType] === false) {
         return { sent: false, reason: `Event ${eventType} disabled by user preferences` };
       }
 

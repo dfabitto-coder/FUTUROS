@@ -40,8 +40,15 @@ export class UpstashRedisService {
   private saveTimer: NodeJS.Timeout | null = null;
 
   constructor() {
-    this.restUrl = (process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/$/, '');
-    this.restToken = process.env.UPSTASH_REDIS_REST_TOKEN || '';
+    const rawUrl = (process.env.UPSTASH_REDIS_REST_URL || '')
+      .trim()
+      .replace(/^["']|["']$/g, '')
+      .replace(/\/$/, '');
+    const rawToken = (process.env.UPSTASH_REDIS_REST_TOKEN || '')
+      .trim()
+      .replace(/^["']|["']$/g, '');
+    this.restUrl = rawUrl.startsWith('https://') ? rawUrl : '';
+    this.restToken = rawToken;
     this.loadLocalSnapshot();
   }
 
@@ -75,7 +82,7 @@ export class UpstashRedisService {
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
       this.flushSnapshotSync();
-    }, 350);
+    }, 150);
   }
 
   public flushSnapshotSync(): void {
@@ -163,7 +170,10 @@ export class UpstashRedisService {
   public async get(key: string): Promise<string | null> {
     if (this.isRemoteConfigured()) {
       const remote = await this.execRemote(['GET', key]);
-      if (typeof remote === 'string') return remote;
+      if (typeof remote === 'string') {
+        this.memoryStore.set(key, { type: 'string', value: remote });
+        return remote;
+      }
     }
     const entry = this.checkExpiry(key);
     return entry && entry.type === 'string' ? (entry.value as string) : null;
@@ -210,7 +220,19 @@ export class UpstashRedisService {
         for (let i = 0; i < remote.length; i += 2) {
           result[String(remote[i])] = String(remote[i + 1]);
         }
+        this.memoryStore.set(key, { type: 'hash', value: result });
         return result;
+      }
+      if (remote && typeof remote === 'object' && !Array.isArray(remote)) {
+        const entries = Object.entries(remote as Record<string, unknown>);
+        if (entries.length > 0) {
+          const result: Record<string, string> = {};
+          for (const [k, v] of entries) {
+            result[k] = String(v);
+          }
+          this.memoryStore.set(key, { type: 'hash', value: result });
+          return result;
+        }
       }
     }
     const entry = this.checkExpiry(key);
@@ -239,7 +261,7 @@ export class UpstashRedisService {
   public async lrange(key: string, start = 0, stop = -1): Promise<string[]> {
     if (this.isRemoteConfigured()) {
       const remote = await this.execRemote(['LRANGE', key, start, stop]);
-      if (Array.isArray(remote)) {
+      if (Array.isArray(remote) && remote.length > 0) {
         return remote.map(String);
       }
     }
@@ -270,8 +292,9 @@ export class UpstashRedisService {
   // ============================================================================
 
   // 1. sesiones:<sessionId> (TTL de sesión)
-  public async saveSession(sessionId: string, data: { userId: string; email: string; createdAt: number }, ttlSeconds = 86400 * 7): Promise<void> {
+  public async saveSession(sessionId: string, data: { userId: string; email: string; createdAt: number }, ttlSeconds = 86400 * 30): Promise<void> {
     await this.set(`sesiones:${sessionId}`, JSON.stringify(data), ttlSeconds);
+    this.flushSnapshotSync();
   }
 
   public async getSession(sessionId: string): Promise<{ userId: string; email: string; createdAt: number } | null> {
@@ -286,18 +309,39 @@ export class UpstashRedisService {
 
   public async deleteSession(sessionId: string): Promise<void> {
     await this.del(`sesiones:${sessionId}`);
+    this.flushSnapshotSync();
   }
 
   // 2. usuarios:<userId> (hash: email, hash contraseña, preferencias)
   public async saveUser(userId: string, email: string, passwordHash: string, preferences: StrategyConfig = DEFAULT_STRATEGY_CONFIG): Promise<void> {
-    await this.hset(`usuarios:${userId}`, {
+    const existingGlobal = await this.hgetall('usuarios:global');
+    const existingUser = await this.hgetall(`usuarios:${userId}`);
+    let preservedPrefs = preferences;
+    const rawExistingPrefs = existingUser?.preferences || existingGlobal?.preferences;
+    if (rawExistingPrefs) {
+      try {
+        preservedPrefs = { ...DEFAULT_STRATEGY_CONFIG, ...preferences, ...JSON.parse(rawExistingPrefs) };
+      } catch {
+        preservedPrefs = preferences;
+      }
+    }
+
+    const payload = {
       userId,
       email: email.toLowerCase().trim(),
       passwordHash,
-      preferences: JSON.stringify(preferences),
+      preferences: JSON.stringify(preservedPrefs),
       updatedAt: String(Date.now()),
-    });
+    };
+    await this.hset(`usuarios:${userId}`, payload);
+    if (!existingGlobal?.preferences) {
+      await this.hset('usuarios:global', {
+        preferences: JSON.stringify(preservedPrefs),
+        updatedAt: String(Date.now()),
+      });
+    }
     await this.set(`usuario_email:${email.toLowerCase().trim()}`, userId);
+    this.flushSnapshotSync();
   }
 
   public async getUserByEmail(email: string): Promise<{ userId: string; email: string; passwordHash: string; preferences: StrategyConfig } | null> {
@@ -308,19 +352,24 @@ export class UpstashRedisService {
 
   public async getUserById(userId: string): Promise<{ userId: string; email: string; passwordHash: string; preferences: StrategyConfig } | null> {
     const hash = await this.hgetall(`usuarios:${userId}`);
-    if (!hash || !hash.email) return null;
-    let preferences = DEFAULT_STRATEGY_CONFIG;
+    const globalHash = await this.hgetall('usuarios:global');
+    const adminHash = userId !== 'usr_admin_default' ? await this.hgetall('usuarios:usr_admin_default') : null;
+
+    if (!hash && !globalHash && !adminHash) return null;
+
+    let preferences = { ...DEFAULT_STRATEGY_CONFIG };
+    const prefSource = globalHash?.preferences || hash?.preferences || adminHash?.preferences;
     try {
-      if (hash.preferences) {
-        preferences = { ...DEFAULT_STRATEGY_CONFIG, ...JSON.parse(hash.preferences) };
+      if (prefSource) {
+        preferences = { ...DEFAULT_STRATEGY_CONFIG, ...JSON.parse(prefSource) };
       }
     } catch {
-      preferences = DEFAULT_STRATEGY_CONFIG;
+      preferences = { ...DEFAULT_STRATEGY_CONFIG };
     }
     return {
-      userId: hash.userId || userId,
-      email: hash.email,
-      passwordHash: hash.passwordHash,
+      userId: hash?.userId || userId,
+      email: hash?.email || adminHash?.email || 'operator@bot-okx.io',
+      passwordHash: hash?.passwordHash || adminHash?.passwordHash || '',
       preferences,
     };
   }
@@ -331,10 +380,23 @@ export class UpstashRedisService {
       ...(user?.preferences || DEFAULT_STRATEGY_CONFIG),
       ...partial,
     };
+    const serialized = JSON.stringify(merged);
+    const updatedAt = String(Date.now());
     await this.hset(`usuarios:${userId}`, {
-      preferences: JSON.stringify(merged),
-      updatedAt: String(Date.now()),
+      preferences: serialized,
+      updatedAt,
     });
+    await this.hset('usuarios:global', {
+      preferences: serialized,
+      updatedAt,
+    });
+    if (userId !== 'usr_admin_default') {
+      await this.hset('usuarios:usr_admin_default', {
+        preferences: serialized,
+        updatedAt,
+      });
+    }
+    this.flushSnapshotSync();
     return merged;
   }
 
@@ -357,6 +419,7 @@ export class UpstashRedisService {
     if (userId !== 'usr_admin_default') {
       await this.hset(`credenciales:usr_admin_default:${mode}`, payload);
     }
+    this.flushSnapshotSync();
   }
 
   public async getDecryptedOkxCredentials(
@@ -432,20 +495,20 @@ export class UpstashRedisService {
     chatId: string,
     events: TelegramEventPreferences
   ): Promise<void> {
-    const existing =
-      (await this.hgetall(`telegram:${userId}`)) ||
-      (await this.hgetall('telegram:global')) ||
-      (await this.hgetall('telegram:usr_admin_default'));
+    const userHash = await this.hgetall(`telegram:${userId}`);
+    const globalHash = await this.hgetall('telegram:global');
+    const adminHash = await this.hgetall('telegram:usr_admin_default');
+
+    const existingTokenEnc =
+      userHash?.botTokenEnc || globalHash?.botTokenEnc || adminHash?.botTokenEnc || '';
+    const existingChatEnc =
+      userHash?.chatIdEnc || globalHash?.chatIdEnc || adminHash?.chatIdEnc || '';
 
     const cleanedToken = sanitizeTelegramToken(botToken);
     const cleanedChatId = sanitizeTelegramChatId(chatId);
 
-    const tokenToStore = cleanedToken
-      ? encryptSecret(cleanedToken)
-      : existing?.botTokenEnc || '';
-    const chatToStore = cleanedChatId
-      ? encryptSecret(cleanedChatId)
-      : existing?.chatIdEnc || '';
+    const tokenToStore = cleanedToken ? encryptSecret(cleanedToken) : existingTokenEnc;
+    const chatToStore = cleanedChatId ? encryptSecret(cleanedChatId) : existingChatEnc;
 
     const payload = {
       botTokenEnc: tokenToStore,
@@ -459,6 +522,7 @@ export class UpstashRedisService {
     if (userId !== 'usr_admin_default') {
       await this.hset('telegram:usr_admin_default', payload);
     }
+    this.flushSnapshotSync();
   }
 
   public async getDecryptedTelegramConfig(userId: string): Promise<{
@@ -481,25 +545,24 @@ export class UpstashRedisService {
     const globalHash = await this.hgetall('telegram:global');
     const adminHash = await this.hgetall('telegram:usr_admin_default');
 
-    const hash =
-      (userHash?.botTokenEnc ? userHash : null) ||
-      (globalHash?.botTokenEnc ? globalHash : null) ||
-      (adminHash?.botTokenEnc ? adminHash : null) ||
-      userHash ||
-      globalHash ||
-      adminHash;
-
-    let events = defaultEvents;
-    if (hash?.events) {
+    // Read events from the most recent saved preferences across global/user/admin
+    const eventsJson = globalHash?.events || userHash?.events || adminHash?.events;
+    let events = { ...defaultEvents };
+    if (eventsJson) {
       try {
-        events = { ...defaultEvents, ...JSON.parse(hash.events) };
+        events = { ...defaultEvents, ...JSON.parse(eventsJson) };
       } catch {
-        events = defaultEvents;
+        events = { ...defaultEvents };
       }
     }
 
+    const tokenEncSource =
+      userHash?.botTokenEnc || globalHash?.botTokenEnc || adminHash?.botTokenEnc || '';
+    const chatEncSource =
+      userHash?.chatIdEnc || globalHash?.chatIdEnc || adminHash?.chatIdEnc || '';
+
     const storedToken = sanitizeTelegramToken(
-      hash?.botTokenEnc ? decryptSecret(hash.botTokenEnc) : ''
+      tokenEncSource ? decryptSecret(tokenEncSource) : ''
     );
     const envToken = sanitizeTelegramToken(process.env.TELEGRAM_BOT_TOKEN || '');
 
@@ -509,7 +572,7 @@ export class UpstashRedisService {
     }
 
     const storedChat = sanitizeTelegramChatId(
-      hash?.chatIdEnc ? decryptSecret(hash.chatIdEnc) : ''
+      chatEncSource ? decryptSecret(chatEncSource) : ''
     );
     const envChat = sanitizeTelegramChatId(process.env.TELEGRAM_CHAT_ID || '');
     const chatId = storedChat || envChat;
@@ -583,9 +646,14 @@ export class UpstashRedisService {
 
   // 6. watchlist:<userId> (lista de instIds)
   public async getWatchlist(userId: string): Promise<string[]> {
+    const globalList = await this.lrange('watchlist:global', 0, -1);
+    if (globalList && globalList.length > 0) {
+      return globalList;
+    }
     const list = await this.lrange(`watchlist:${userId}`, 0, -1);
     if (!list || list.length === 0) {
       await this.replaceList(`watchlist:${userId}`, DEFAULT_WATCHLIST);
+      await this.replaceList('watchlist:global', DEFAULT_WATCHLIST);
       return [...DEFAULT_WATCHLIST];
     }
     return list;
@@ -595,6 +663,11 @@ export class UpstashRedisService {
     const cleaned = Array.from(new Set(instIds.map((s) => s.trim().toUpperCase()).filter(Boolean)));
     const finalWatchlist = cleaned.length > 0 ? cleaned : DEFAULT_WATCHLIST;
     await this.replaceList(`watchlist:${userId}`, finalWatchlist);
+    await this.replaceList('watchlist:global', finalWatchlist);
+    if (userId !== 'usr_admin_default') {
+      await this.replaceList('watchlist:usr_admin_default', finalWatchlist);
+    }
+    this.flushSnapshotSync();
     return finalWatchlist;
   }
 

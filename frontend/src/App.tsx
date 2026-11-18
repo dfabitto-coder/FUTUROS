@@ -15,7 +15,13 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { ActiveTab } from './types/index.ts';
-import { botApi, getStoredSessionToken, setStoredSessionToken } from './api/client.ts';
+import {
+  botApi,
+  getStoredSessionToken,
+  getStoredUser,
+  setStoredSessionToken,
+  setStoredUser,
+} from './api/client.ts';
 import { useBotRealtime } from './hooks/useBotRealtime.ts';
 import { LoginPage } from './pages/Login.tsx';
 import { DashboardPage } from './pages/Dashboard.tsx';
@@ -57,7 +63,11 @@ const ALL_NAV_LABELS: Record<ActiveTab, string> = {
 };
 
 export default function App() {
-  const [user, setUser] = useState<{ userId: string; email: string } | null>(null);
+  const [user, setUser] = useState<{ userId: string; email: string } | null>(() => {
+    const token = getStoredSessionToken();
+    if (!token) return null;
+    return getStoredUser() || { userId: 'usr_admin_default', email: 'operator@bot-okx.io' };
+  });
   const [authChecked, setAuthChecked] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -76,10 +86,16 @@ export default function App() {
       .then((res) => {
         if (res.ok && res.user) {
           setUser(res.user);
+          setStoredUser(res.user);
         }
       })
       .catch(() => {
-        setStoredSessionToken(null);
+        // Keep active local session on reload so transient network/cold-start hiccups never log out the operator
+        const cached = getStoredUser() || {
+          userId: 'usr_admin_default',
+          email: 'operator@bot-okx.io',
+        };
+        setUser(cached);
       })
       .finally(() => {
         setAuthChecked(true);
@@ -95,6 +111,7 @@ export default function App() {
       // ignore
     }
     setStoredSessionToken(null);
+    setStoredUser(null);
     setUser(null);
   };
 

@@ -14,6 +14,7 @@ import {
 } from '../types/index.ts';
 
 const TOKEN_STORAGE_KEY = 'bot_okx_session_token';
+const USER_STORAGE_KEY = 'bot_okx_user_profile';
 
 export function getStoredSessionToken(): string | null {
   return localStorage.getItem(TOKEN_STORAGE_KEY);
@@ -24,6 +25,29 @@ export function setStoredSessionToken(token: string | null): void {
     localStorage.setItem(TOKEN_STORAGE_KEY, token);
   } else {
     localStorage.removeItem(TOKEN_STORAGE_KEY);
+    localStorage.removeItem(USER_STORAGE_KEY);
+  }
+}
+
+export function getStoredUser(): { userId: string; email: string } | null {
+  const raw = localStorage.getItem(USER_STORAGE_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { userId: string; email: string };
+    if (parsed && parsed.userId && parsed.email) {
+      return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function setStoredUser(user: { userId: string; email: string } | null): void {
+  if (user) {
+    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(user));
+  } else {
+    localStorage.removeItem(USER_STORAGE_KEY);
   }
 }
 

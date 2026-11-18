@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Lock, ShieldCheck, Terminal } from 'lucide-react';
-import { botApi, setStoredSessionToken } from '../api/client.ts';
+import { botApi, setStoredSessionToken, setStoredUser } from '../api/client.ts';
 
 interface Props {
   onLoginSuccess: (user: { userId: string; email: string }) => void;
@@ -23,6 +23,7 @@ export const LoginPage: React.FC<Props> = ({ onLoginSuccess }) => {
           ? await botApi.login(email, password)
           : await botApi.register(email, password);
       setStoredSessionToken(res.sessionId);
+      setStoredUser(res.user);
       onLoginSuccess(res.user);
     } catch (err) {
       setError((err as Error).message);

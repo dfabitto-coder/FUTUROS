@@ -1251,6 +1251,7 @@ export class BotEngine {
       openPositions: positionManager.getOpenPositions(),
       activeInstId: this.activeInstId,
     });
+    upstash.flushSnapshotSync();
   }
 
   /**

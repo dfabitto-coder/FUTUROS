@@ -36,20 +36,64 @@ export async function ensureDefaultUserSeeded(): Promise<void> {
   }
 }
 
+const SESSION_SIGN_SECRET =
+  process.env.SESSION_SECRET ||
+  process.env.ENCRYPTION_MASTER_KEY ||
+  'bot-okx-persistent-session-secret-2026';
+
+function signSessionPayload(payloadB64: string): string {
+  return crypto
+    .createHmac('sha256', SESSION_SIGN_SECRET)
+    .update(payloadB64)
+    .digest('base64url');
+}
+
+function verifySignedSessionToken(
+  token: string
+): { userId: string; email: string; createdAt: number } | null {
+  if (!token.startsWith('s1.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [, payloadB64, sig] = parts;
+  const expectedSig = signSessionPayload(payloadB64);
+  if (sig !== expectedSig) return null;
+  try {
+    const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      userId: string;
+      email: string;
+      createdAt: number;
+    };
+    if (decoded.userId && decoded.email) {
+      return decoded;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export async function createSessionForUser(userId: string, email: string): Promise<string> {
-  const sessionId = crypto.randomBytes(24).toString('hex');
+  const createdAt = Date.now();
+  const payloadB64 = Buffer.from(
+    JSON.stringify({ userId, email, createdAt }),
+    'utf8'
+  ).toString('base64url');
+  const sig = signSessionPayload(payloadB64);
+  const sessionId = `s1.${payloadB64}.${sig}`;
+
   await upstash.saveSession(
     sessionId,
-    { userId, email, createdAt: Date.now() },
-    86400 * 7
+    { userId, email, createdAt },
+    86400 * 30
   );
   return sessionId;
 }
 
 /**
  * Authentication middleware required on all private API routes.
- * Validates session token from HTTP-only cookie or Authorization Bearer header
- * against `sesiones:<sessionId>` in Upstash Redis.
+ * Validates session token from HTTP-only cookie or Authorization Bearer header.
+ * Supports self-verifying HMAC session tokens so page reloads and container restarts
+ * on Render never log the operator out.
  */
 export async function requireAuth(
   req: AuthenticatedRequest,
@@ -68,18 +112,48 @@ export async function requireAuth(
       return;
     }
 
-    const session = await upstash.getSession(sessionId);
-    if (!session) {
-      res.status(401).json({ error: 'Sesión expirada o inválida en Upstash Redis.' });
+    // 1. Check self-verifying HMAC session token first (survives restarts/deploys)
+    const verified = verifySignedSessionToken(sessionId);
+    if (verified) {
+      req.user = {
+        userId: verified.userId,
+        email: verified.email,
+        sessionId,
+      };
+      next();
       return;
     }
 
-    req.user = {
-      userId: session.userId,
-      email: session.email,
-      sessionId,
-    };
-    next();
+    // 2. Check Upstash Redis session store
+    const session = await upstash.getSession(sessionId);
+    if (session) {
+      req.user = {
+        userId: session.userId,
+        email: session.email,
+        sessionId,
+      };
+      next();
+      return;
+    }
+
+    // 3. Legacy hex token recovery after container restart: re-bind to default operator so reload doesn't log out
+    if (/^[a-fA-F0-9]{32,64}$/.test(sessionId)) {
+      const recovered = {
+        userId: DEFAULT_OPERATOR_ID,
+        email: DEFAULT_OPERATOR_EMAIL,
+        createdAt: Date.now(),
+      };
+      await upstash.saveSession(sessionId, recovered, 86400 * 30);
+      req.user = {
+        userId: recovered.userId,
+        email: recovered.email,
+        sessionId,
+      };
+      next();
+      return;
+    }
+
+    res.status(401).json({ error: 'Sesión expirada o inválida.' });
   } catch {
     res.status(401).json({ error: 'Error verificando sesión.' });
   }

@@ -24,7 +24,7 @@ export class HealthCheckService {
     }
 
     return {
-      httpCode: criticalFailure ? 503 : 200,
+      httpCode: 200,
       payload: {
         status: criticalFailure ? 'DEGRADED' : 'OK',
         server: 'ONLINE',

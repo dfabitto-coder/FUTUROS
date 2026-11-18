@@ -1,11 +1,11 @@
 import 'dotenv/config';
+import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import express from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import { Server as SocketIOServer } from 'socket.io';
-import { createServer as createViteServer } from 'vite';
 
 import {
   DEFAULT_OPERATOR_EMAIL,
@@ -23,9 +23,16 @@ import { notificationsRouter } from './routes/notifications.ts';
 import { auditRouter } from './routes/audit.ts';
 import { healthRouter } from './routes/health.ts';
 
+let activeServer: http.Server | null = null;
+
 export async function startBotServer(): Promise<http.Server> {
+  if (activeServer) {
+    return activeServer;
+  }
+
   const app = express();
   const server = http.createServer(app);
+  activeServer = server;
 
   const allowedOrigin = process.env.FRONTEND_ORIGIN || process.env.APP_URL || true;
 
@@ -38,7 +45,7 @@ export async function startBotServer(): Promise<http.Server> {
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
 
-  // Socket.io Real-time Server attached to the HTTP server on port 3000
+  // Socket.io Real-time Server attached to the HTTP server
   const io = new SocketIOServer(server, {
     cors: {
       origin: allowedOrigin,
@@ -61,19 +68,34 @@ export async function startBotServer(): Promise<http.Server> {
   app.use('/api/notifications', notificationsRouter);
   app.use('/api/audit', auditRouter);
 
-  // Mount Vite middleware in development or static dist in production
-  if (process.env.NODE_ENV !== 'production') {
+  // Determine whether to serve built static assets (dist/) or Vite dev middleware.
+  // On Render (or when NODE_ENV=production), always serve dist/ if built, even if NODE_ENV=development was copied from .env.example.
+  const distCandidates = [
+    path.resolve(process.cwd(), 'dist'),
+    path.resolve(process.cwd(), '..', 'dist'),
+  ];
+  const distPath =
+    distCandidates.find((candidate) => fs.existsSync(path.join(candidate, 'index.html'))) ||
+    distCandidates[0];
+  const hasBuiltDist = fs.existsSync(path.join(distPath, 'index.html'));
+  const isRenderOrProd =
+    process.env.NODE_ENV === 'production' ||
+    process.env.RENDER === 'true' ||
+    Boolean(process.env.RENDER_SERVICE_ID) ||
+    Boolean(process.env.RENDER_EXTERNAL_URL);
+
+  if (isRenderOrProd && hasBuiltDist) {
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  } else {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else {
-    const distPath = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
   }
 
   const autoStartOnBoot = process.env.AUTO_START_ON_BOOT !== 'false';
@@ -87,7 +109,7 @@ export async function startBotServer(): Promise<http.Server> {
     );
 
     // Seed default operator user and run 100% Autonomous Auto-Resume (RUNNING) reconciliation asynchronously
-    // so port 3000 is available immediately without blocking on external OKX/Telegram network timeouts.
+    // so the HTTP port is available immediately without blocking on external OKX/Telegram network timeouts.
     void (async () => {
       try {
         await ensureDefaultUserSeeded();
@@ -126,3 +148,6 @@ export async function startBotServer(): Promise<http.Server> {
 
   return server;
 }
+
+void startBotServer();
+

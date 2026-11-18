@@ -86,8 +86,21 @@ export const NotificationsPage: React.FC = () => {
     }
   };
 
-  const toggleEvent = (key: keyof typeof events) => {
-    setEvents((prev) => ({ ...prev, [key]: !prev[key] }));
+  const toggleEvent = async (key: keyof typeof events) => {
+    const nextEvents = { ...events, [key]: !events[key] };
+    setEvents(nextEvents);
+    setIsErrorFeedback(false);
+    try {
+      await botApi.saveTelegramConfig({
+        botToken: botToken.trim() || undefined,
+        chatId: chatId.trim() || undefined,
+        events: nextEvents,
+      });
+      setFeedback('Preferencias de notificaciones de Telegram guardadas automáticamente.');
+    } catch (err) {
+      setIsErrorFeedback(true);
+      setFeedback(`Error guardando preferencia: ${(err as Error).message}`);
+    }
   };
 
   const EVENT_LABELS: Array<{ key: keyof typeof events; title: string; desc: string }> = [
