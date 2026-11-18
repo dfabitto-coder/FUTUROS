@@ -1,10 +1,10 @@
 import { Router, Response } from 'express';
-import { AuthenticatedRequest, requireAuth } from '../auth/authMiddleware';
-import { upstash } from '../services/upstashClient';
-import { telegramNotifier } from '../services/telegramNotifier';
-import { botEngine } from '../bot/botEngine';
-import { isValidTelegramTokenFormat, maskCredential } from '../utils/encryption';
-import { TelegramEventPreferences } from '../types/index';
+import { AuthenticatedRequest, requireAuth } from '../auth/authMiddleware.js';
+import { upstash } from '../services/upstashClient.js';
+import { telegramNotifier } from '../services/telegramNotifier.js';
+import { botEngine } from '../bot/botEngine.js';
+import { isValidTelegramTokenFormat, maskCredential } from '../utils/encryption.js';
+import { TelegramEventPreferences } from '../types/index.js';
 
 export const notificationsRouter = Router();
 

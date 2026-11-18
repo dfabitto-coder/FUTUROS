@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
-import { AuthenticatedRequest, requireAuth } from '../auth/authMiddleware';
-import { healthCheckService } from '../services/healthCheck';
+import { AuthenticatedRequest, requireAuth } from '../auth/authMiddleware.js';
+import { healthCheckService } from '../services/healthCheck.js';
 
 export const healthRouter = Router();
 

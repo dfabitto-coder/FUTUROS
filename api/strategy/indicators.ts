@@ -1,4 +1,4 @@
-import { Candle } from '../types/index';
+import { Candle } from '../types/index.js';
 
 /**
  * Exponential Moving Average (EMA)

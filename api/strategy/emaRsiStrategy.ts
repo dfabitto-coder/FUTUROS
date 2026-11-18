@@ -1,4 +1,4 @@
-import { Candle, InstrumentInfo, Position, StrategyConfig } from '../types/index';
+import { Candle, InstrumentInfo, Position, StrategyConfig } from '../types/index.js';
 import {
   calculateATR,
   calculateBollingerBands,
@@ -7,7 +7,7 @@ import {
   calculatePercentileRank,
   calculateRSI,
   roundPriceToTick,
-} from './indicators';
+} from './indicators.js';
 
 export interface StrategyEvaluationInput {
   instId: string;

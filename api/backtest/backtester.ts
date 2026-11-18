@@ -4,13 +4,13 @@ import {
   Candle,
   Position,
   StrategyConfig,
-} from '../types/index';
-import { DEFAULT_INSTRUMENTS, getSectorForInstrument } from '../config/strategy.config';
-import { evaluateStrategyOnClosedCandle } from '../strategy/emaRsiStrategy';
-import { detectMarketRegime } from '../strategy/regimeDetector';
-import { okxRest } from '../services/okxRest';
-import { upstash } from '../services/upstashClient';
-import { objectStorage } from '../services/objectStorage';
+} from '../types/index.js';
+import { DEFAULT_INSTRUMENTS, getSectorForInstrument } from '../config/strategy.config.js';
+import { evaluateStrategyOnClosedCandle } from '../strategy/emaRsiStrategy.js';
+import { detectMarketRegime } from '../strategy/regimeDetector.js';
+import { okxRest } from '../services/okxRest.js';
+import { upstash } from '../services/upstashClient.js';
+import { objectStorage } from '../services/objectStorage.js';
 
 /**
  * Default OKX SWAP Taker commission (0.05% per order: entry and exit)

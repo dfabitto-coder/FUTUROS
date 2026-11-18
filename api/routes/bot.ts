@@ -1,10 +1,10 @@
 import { Router, Response } from 'express';
-import { AuthenticatedRequest, createRateLimiter, requireAuth } from '../auth/authMiddleware';
-import { botEngine } from '../bot/botEngine';
-import { strategyEngine } from '../bot/strategyEngine';
-import { okxRest } from '../services/okxRest';
-import { upstash } from '../services/upstashClient';
-import { RiskProfile, StrategyConfig, TradingMode } from '../types/index';
+import { AuthenticatedRequest, createRateLimiter, requireAuth } from '../auth/authMiddleware.js';
+import { botEngine } from '../bot/botEngine.js';
+import { strategyEngine } from '../bot/strategyEngine.js';
+import { okxRest } from '../services/okxRest.js';
+import { upstash } from '../services/upstashClient.js';
+import { RiskProfile, StrategyConfig, TradingMode } from '../types/index.js';
 
 export const botRouter = Router();
 const controlLimiter = createRateLimiter(30, 60_000);

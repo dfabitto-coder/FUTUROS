@@ -1,8 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
-import { upstash } from '../services/upstashClient';
-import { DEFAULT_STRATEGY_CONFIG } from '../config/strategy.config';
+import { upstash } from '../services/upstashClient.js';
+import { DEFAULT_STRATEGY_CONFIG } from '../config/strategy.config.js';
 
 export interface AuthenticatedRequest extends Request {
   user?: {

@@ -1,11 +1,11 @@
-import { TelegramEventPreferences } from '../types/index';
+import { TelegramEventPreferences } from '../types/index.js';
 import {
   isValidTelegramTokenFormat,
   maskCredential,
   sanitizeTelegramChatId,
   sanitizeTelegramToken,
-} from '../utils/encryption';
-import { upstash } from './upstashClient';
+} from '../utils/encryption.js';
+import { upstash } from './upstashClient.js';
 
 export type TelegramEventType = keyof TelegramEventPreferences;
 

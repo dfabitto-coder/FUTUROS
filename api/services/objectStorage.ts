@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
 import crypto from 'crypto';
-import { Candle } from '../types/index';
+import { Candle } from '../types/index.js';
 
 const LOCAL_BUCKET_DIR = path.resolve(process.cwd(), '.object-storage-bucket');
 

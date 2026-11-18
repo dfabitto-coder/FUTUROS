@@ -1,7 +1,7 @@
 import WebSocket from 'ws';
 import { EventEmitter } from 'events';
-import { Candle, TradingMode } from '../types/index';
-import { okxRest } from './okxRest';
+import { Candle, TradingMode } from '../types/index.js';
+import { okxRest } from './okxRest.js';
 
 /**
  * OKX v5 Market Data Stream & Serverless On-Demand Candle Poller.

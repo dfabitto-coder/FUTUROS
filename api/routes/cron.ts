@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
-import { botEngine } from '../bot/botEngine';
-import { upstash } from '../services/upstashClient';
+import { botEngine } from '../bot/botEngine.js';
+import { upstash } from '../services/upstashClient.js';
 
 export const cronRouter = Router();
 

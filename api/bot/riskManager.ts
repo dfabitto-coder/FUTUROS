@@ -1,6 +1,6 @@
-import { Candle, Position, StrategyConfig } from '../types/index';
-import { getSectorForInstrument } from '../config/strategy.config';
-import { calculatePearsonCorrelation } from '../strategy/indicators';
+import { Candle, Position, StrategyConfig } from '../types/index.js';
+import { getSectorForInstrument } from '../config/strategy.config.js';
+import { calculatePearsonCorrelation } from '../strategy/indicators.js';
 
 /**
  * Multi-Pair RiskManager:

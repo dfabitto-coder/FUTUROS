@@ -1,8 +1,8 @@
-import { upstash } from './upstashClient';
-import { okxWs } from './okxWebSocket';
-import { botEngine } from '../bot/botEngine';
-import { positionManager } from '../bot/positionManager';
-import { telegramNotifier } from './telegramNotifier';
+import { upstash } from './upstashClient.js';
+import { okxWs } from './okxWebSocket.js';
+import { botEngine } from '../bot/botEngine.js';
+import { positionManager } from '../bot/positionManager.js';
+import { telegramNotifier } from './telegramNotifier.js';
 
 export class HealthCheckService {
   private lastAlertTs = 0;

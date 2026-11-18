@@ -12,8 +12,8 @@ import {
   StrategyProposal,
   TelegramEventPreferences,
   TradingMode,
-} from '../types/index';
-import { DEFAULT_STRATEGY_CONFIG, DEFAULT_WATCHLIST } from '../config/strategy.config';
+} from '../types/index.js';
+import { DEFAULT_STRATEGY_CONFIG, DEFAULT_WATCHLIST } from '../config/strategy.config.js';
 import {
   decryptSecret,
   encryptSecret,
@@ -21,7 +21,7 @@ import {
   maskCredential,
   sanitizeTelegramChatId,
   sanitizeTelegramToken,
-} from '../utils/encryption';
+} from '../utils/encryption.js';
 
 interface StoredValue {
   type: 'string' | 'hash' | 'list';

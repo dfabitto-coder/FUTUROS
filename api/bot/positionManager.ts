@@ -3,10 +3,10 @@ import {
   Position,
   StrategyConfig,
   TradingMode,
-} from '../types/index';
-import { getContractValue, getSectorForInstrument } from '../config/strategy.config';
-import { okxRest } from '../services/okxRest';
-import { upstash } from '../services/upstashClient';
+} from '../types/index.js';
+import { getContractValue, getSectorForInstrument } from '../config/strategy.config.js';
+import { okxRest } from '../services/okxRest.js';
+import { upstash } from '../services/upstashClient.js';
 
 export interface PositionCloseEvent {
   position: Position;

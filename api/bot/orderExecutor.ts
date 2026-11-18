@@ -1,7 +1,7 @@
 import crypto from 'crypto';
-import { MarginMode, OrderRecord, TradingMode } from '../types/index';
-import { okxRest } from '../services/okxRest';
-import { upstash } from '../services/upstashClient';
+import { MarginMode, OrderRecord, TradingMode } from '../types/index.js';
+import { okxRest } from '../services/okxRest.js';
+import { upstash } from '../services/upstashClient.js';
 
 /**
  * OrderExecutor handles deterministic clOrdId generation, idempotent retries,

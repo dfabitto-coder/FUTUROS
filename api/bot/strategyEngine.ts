@@ -3,15 +3,15 @@ import {
   MarketRegime,
   Position,
   StrategyConfig,
-} from '../types/index';
+} from '../types/index.js';
 import {
   evaluateStrategyOnClosedCandle,
   StrategySignalOutput,
-} from '../strategy/emaRsiStrategy';
-import { detectMarketRegime } from '../strategy/regimeDetector';
-import { calculateEMA, calculateRSI } from '../strategy/indicators';
-import { okxRest } from '../services/okxRest';
-import { upstash } from '../services/upstashClient';
+} from '../strategy/emaRsiStrategy.js';
+import { detectMarketRegime } from '../strategy/regimeDetector.js';
+import { calculateEMA, calculateRSI } from '../strategy/indicators.js';
+import { okxRest } from '../services/okxRest.js';
+import { upstash } from '../services/upstashClient.js';
 
 /**
  * StrategyEngine maintains rolling candle series for each watched instrument,

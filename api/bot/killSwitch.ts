@@ -3,7 +3,7 @@ import {
   Position,
   StrategyConfig,
   TradingMode,
-} from '../types/index';
+} from '../types/index.js';
 
 export interface KillSwitchEvaluationInput {
   mode: TradingMode;

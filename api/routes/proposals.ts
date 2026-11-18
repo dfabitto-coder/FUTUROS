@@ -1,19 +1,19 @@
 import crypto from 'crypto';
 import { Router, Response } from 'express';
-import { AuthenticatedRequest, requireAuth } from '../auth/authMiddleware';
-import { LabJobRecord, upstash } from '../services/upstashClient';
-import { botEngine } from '../bot/botEngine';
-import { positionManager } from '../bot/positionManager';
+import { AuthenticatedRequest, requireAuth } from '../auth/authMiddleware.js';
+import { LabJobRecord, upstash } from '../services/upstashClient.js';
+import { botEngine } from '../bot/botEngine.js';
+import { positionManager } from '../bot/positionManager.js';
 import {
   getCandlesCountFor30Days,
   loadOrDownloadHistoricalCandles,
   runBacktestSimulation,
-} from '../backtest/backtester';
-import { runGridSearchOptimization } from '../backtest/optimizer';
-import { runWalkForwardValidation } from '../backtest/walkForward';
-import { metaController } from '../strategy/metaController';
-import { RISK_PROFILES } from '../config/strategy.config';
-import { RiskProfile, StrategyConfig } from '../types/index';
+} from '../backtest/backtester.js';
+import { runGridSearchOptimization } from '../backtest/optimizer.js';
+import { runWalkForwardValidation } from '../backtest/walkForward.js';
+import { metaController } from '../strategy/metaController.js';
+import { RISK_PROFILES } from '../config/strategy.config.js';
+import { RiskProfile, StrategyConfig } from '../types/index.js';
 
 export const proposalsRouter = Router();
 

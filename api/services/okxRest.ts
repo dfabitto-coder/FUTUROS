@@ -7,15 +7,15 @@ import {
   OrderRecord,
   Position,
   TradingMode,
-} from '../types/index';
+} from '../types/index.js';
 import {
   DEFAULT_INSTRUMENTS,
   getContractValue,
   getSectorForInstrument,
-} from '../config/strategy.config';
-import { roundPriceToTick } from '../strategy/indicators';
-import { getOkxTimestamp, signOkxRequest } from '../utils/signature';
-import { upstash } from './upstashClient';
+} from '../config/strategy.config.js';
+import { roundPriceToTick } from '../strategy/indicators.js';
+import { getOkxTimestamp, signOkxRequest } from '../utils/signature.js';
+import { upstash } from './upstashClient.js';
 
 const OKX_BASE_URL = 'https://www.okx.com';
 

@@ -1,12 +1,12 @@
-import { StrategyConfig, StrategyProposal } from '../types/index';
+import { StrategyConfig, StrategyProposal } from '../types/index.js';
 import {
   getCandlesCountFor30Days,
   loadOrDownloadHistoricalCandles,
   runBacktestSimulation,
-} from '../backtest/backtester';
-import { detectMarketRegime } from './regimeDetector';
-import { telegramNotifier } from '../services/telegramNotifier';
-import { botEngine } from '../bot/botEngine';
+} from '../backtest/backtester.js';
+import { detectMarketRegime } from './regimeDetector.js';
+import { telegramNotifier } from '../services/telegramNotifier.js';
+import { botEngine } from '../bot/botEngine.js';
 
 const STRATEGY_POOL: Array<{
   id: 'ema_rsi' | 'bollinger_trend' | 'mean_reversion';

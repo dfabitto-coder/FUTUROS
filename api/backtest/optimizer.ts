@@ -1,11 +1,11 @@
-import { StrategyConfig, StrategyProposal } from '../types/index';
+import { StrategyConfig, StrategyProposal } from '../types/index.js';
 import {
   getCandlesCountFor30Days,
   loadOrDownloadHistoricalCandles,
   runBacktestSimulation,
-} from './backtester';
-import { upstash } from '../services/upstashClient';
-import { detectMarketRegime } from '../strategy/regimeDetector';
+} from './backtester.js';
+import { upstash } from '../services/upstashClient.js';
+import { detectMarketRegime } from '../strategy/regimeDetector.js';
 
 export interface GridSearchRanges {
   emaFastValues: number[];

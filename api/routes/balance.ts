@@ -1,8 +1,8 @@
 import { Router, Response } from 'express';
-import { AuthenticatedRequest, requireAuth } from '../auth/authMiddleware';
-import { okxRest } from '../services/okxRest';
-import { botEngine } from '../bot/botEngine';
-import { positionManager } from '../bot/positionManager';
+import { AuthenticatedRequest, requireAuth } from '../auth/authMiddleware.js';
+import { okxRest } from '../services/okxRest.js';
+import { botEngine } from '../bot/botEngine.js';
+import { positionManager } from '../bot/positionManager.js';
 
 export const balanceRouter = Router();
 

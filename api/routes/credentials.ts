@@ -4,16 +4,16 @@ import {
   createRateLimiter,
   DEFAULT_OPERATOR_ID,
   requireAuth,
-} from '../auth/authMiddleware';
-import { botEngine } from '../bot/botEngine';
-import { okxRest } from '../services/okxRest';
-import { upstash } from '../services/upstashClient';
-import { TelegramEventPreferences, TradingMode } from '../types/index';
+} from '../auth/authMiddleware.js';
+import { botEngine } from '../bot/botEngine.js';
+import { okxRest } from '../services/okxRest.js';
+import { upstash } from '../services/upstashClient.js';
+import { TelegramEventPreferences, TradingMode } from '../types/index.js';
 import {
   isValidTelegramTokenFormat,
   sanitizeTelegramChatId,
   sanitizeTelegramToken,
-} from '../utils/encryption';
+} from '../utils/encryption.js';
 
 export const credentialsRouter = Router();
 const credLimiter = createRateLimiter(30, 60_000);

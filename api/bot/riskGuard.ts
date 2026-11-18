@@ -1,5 +1,5 @@
-import { AccountBalance, Position, StrategyConfig, TradingMode } from '../types/index';
-import { getContractValue } from '../config/strategy.config';
+import { AccountBalance, Position, StrategyConfig, TradingMode } from '../types/index.js';
+import { getContractValue } from '../config/strategy.config.js';
 
 /**
  * RiskGuard validates account-level and single-order safety invariants

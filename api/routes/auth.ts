@@ -8,10 +8,10 @@ import {
   ensureDefaultUserSeeded,
   requireAuth,
   SESSION_COOKIE_NAME,
-} from '../auth/authMiddleware';
-import { upstash } from '../services/upstashClient';
-import { botEngine } from '../bot/botEngine';
-import { DEFAULT_STRATEGY_CONFIG } from '../config/strategy.config';
+} from '../auth/authMiddleware.js';
+import { upstash } from '../services/upstashClient.js';
+import { botEngine } from '../bot/botEngine.js';
+import { DEFAULT_STRATEGY_CONFIG } from '../config/strategy.config.js';
 
 export const authRouter = Router();
 

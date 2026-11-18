@@ -7,19 +7,19 @@ import {
   DEFAULT_OPERATOR_EMAIL,
   DEFAULT_OPERATOR_ID,
   ensureDefaultUserSeeded,
-} from './auth/authMiddleware';
-import { botEngine } from './bot/botEngine';
-import { authRouter } from './routes/auth';
-import { botRouter } from './routes/bot';
-import { balanceRouter } from './routes/balance';
-import { ordersRouter } from './routes/orders';
-import { logsRouter } from './routes/logs';
-import { proposalsRouter } from './routes/proposals';
-import { notificationsRouter } from './routes/notifications';
-import { auditRouter } from './routes/audit';
-import { healthRouter } from './routes/health';
-import { credentialsRouter } from './routes/credentials';
-import { cronRouter } from './routes/cron';
+} from './auth/authMiddleware.js';
+import { botEngine } from './bot/botEngine.js';
+import { authRouter } from './routes/auth.js';
+import { botRouter } from './routes/bot.js';
+import { balanceRouter } from './routes/balance.js';
+import { ordersRouter } from './routes/orders.js';
+import { logsRouter } from './routes/logs.js';
+import { proposalsRouter } from './routes/proposals.js';
+import { notificationsRouter } from './routes/notifications.js';
+import { auditRouter } from './routes/audit.js';
+import { healthRouter } from './routes/health.js';
+import { credentialsRouter } from './routes/credentials.js';
+import { cronRouter } from './routes/cron.js';
 
 let serverlessInitPromise: Promise<void> | null = null;
 

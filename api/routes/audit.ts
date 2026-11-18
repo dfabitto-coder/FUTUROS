@@ -1,6 +1,6 @@
 import { Router, Response } from 'express';
-import { AuthenticatedRequest, requireAuth } from '../auth/authMiddleware';
-import { upstash } from '../services/upstashClient';
+import { AuthenticatedRequest, requireAuth } from '../auth/authMiddleware.js';
+import { upstash } from '../services/upstashClient.js';
 
 export const auditRouter = Router();
 

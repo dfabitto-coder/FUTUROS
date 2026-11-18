@@ -4,8 +4,8 @@ import http from 'http';
 import path from 'path';
 import express from 'express';
 import { Server as SocketIOServer } from 'socket.io';
-import app, { ensureBotInitializedOnce } from './api/index';
-import { botEngine } from './api/bot/botEngine';
+import app, { ensureBotInitializedOnce } from './api/index.js';
+import { botEngine } from './api/bot/botEngine.js';
 
 let activeServer: http.Server | null = null;
 

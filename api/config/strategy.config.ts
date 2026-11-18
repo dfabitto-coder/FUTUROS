@@ -1,4 +1,4 @@
-import { InstrumentInfo, RiskProfile, Sector, StrategyConfig } from '../types/index';
+import { InstrumentInfo, RiskProfile, Sector, StrategyConfig } from '../types/index.js';
 
 export const RISK_PROFILES: Record<
   RiskProfile,

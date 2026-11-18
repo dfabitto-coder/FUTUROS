@@ -11,24 +11,24 @@ import {
   RiskProfile,
   StrategyConfig,
   TradingMode,
-} from '../types/index';
+} from '../types/index.js';
 import {
   DEFAULT_STRATEGY_CONFIG,
   DEFAULT_WATCHLIST,
   getContractValue,
   getSectorForInstrument,
   RISK_PROFILES,
-} from '../config/strategy.config';
-import { upstash } from '../services/upstashClient';
-import { okxRest } from '../services/okxRest';
-import { okxWs } from '../services/okxWebSocket';
-import { telegramNotifier } from '../services/telegramNotifier';
-import { positionManager } from './positionManager';
-import { strategyEngine } from './strategyEngine';
-import { orderExecutor } from './orderExecutor';
-import { riskGuard } from './riskGuard';
-import { riskManager } from './riskManager';
-import { killSwitchMonitor } from './killSwitch';
+} from '../config/strategy.config.js';
+import { upstash } from '../services/upstashClient.js';
+import { okxRest } from '../services/okxRest.js';
+import { okxWs } from '../services/okxWebSocket.js';
+import { telegramNotifier } from '../services/telegramNotifier.js';
+import { positionManager } from './positionManager.js';
+import { strategyEngine } from './strategyEngine.js';
+import { orderExecutor } from './orderExecutor.js';
+import { riskGuard } from './riskGuard.js';
+import { riskManager } from './riskManager.js';
+import { killSwitchMonitor } from './killSwitch.js';
 
 export class BotEngine {
   private io: SocketIOServer | null = null;

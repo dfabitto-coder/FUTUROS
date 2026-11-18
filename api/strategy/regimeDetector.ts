@@ -1,5 +1,5 @@
-import { Candle, MarketRegime } from '../types/index';
-import { calculateADX, calculateBollingerBands, calculateEMA } from './indicators';
+import { Candle, MarketRegime } from '../types/index.js';
+import { calculateADX, calculateBollingerBands, calculateEMA } from './indicators.js';
 
 export interface RegimeAnalysis {
   regime: MarketRegime;
