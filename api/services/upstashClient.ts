@@ -243,7 +243,10 @@ export class UpstashRedisService {
           const cur = existing.value as Record<string, string>;
           const curTs = Number(cur.updatedAt || 0);
           const incTs = Number(incoming.updatedAt || 0);
-          if (curTs > incTs && (cur.apiKeyEnc || cur.botTokenEnc || cur.preferences || cur.state)) {
+          if (
+            curTs > incTs &&
+            (cur.apiKeyEnc || cur.botTokenEnc || cur.events || cur.preferences || cur.state)
+          ) {
             return;
           }
         }
@@ -513,28 +516,37 @@ export class UpstashRedisService {
 
     if (this.isRemoteConfigured() && !isLocalOnlyKey(key) && !this.isQuotaExceeded()) {
       const remote = await this.execRemote(['HGETALL', key]);
+      let remoteResult: Record<string, string> | null = null;
       if (Array.isArray(remote) && remote.length > 0) {
-        const result: Record<string, string> = {};
+        remoteResult = {};
         for (let i = 0; i < remote.length; i += 2) {
-          result[String(remote[i])] = String(remote[i + 1]);
+          remoteResult[String(remote[i])] = String(remote[i + 1]);
         }
-        this.memoryStore.set(key, { type: 'hash', value: result, fetchedAt: Date.now() });
-        this.negativeCache.delete(key);
-        this.scheduleSnapshotSave();
-        return result;
-      }
-      if (remote && typeof remote === 'object' && !Array.isArray(remote)) {
+      } else if (remote && typeof remote === 'object' && !Array.isArray(remote)) {
         const entries = Object.entries(remote as Record<string, unknown>);
         if (entries.length > 0) {
-          const result: Record<string, string> = {};
+          remoteResult = {};
           for (const [k, v] of entries) {
-            result[k] = String(v);
+            remoteResult[k] = String(v);
           }
-          this.memoryStore.set(key, { type: 'hash', value: result, fetchedAt: Date.now() });
-          this.negativeCache.delete(key);
-          this.scheduleSnapshotSave();
-          return result;
         }
+      }
+
+      if (remoteResult) {
+        // Never overwrite a newer local/vault hash with an older remote Upstash hash
+        if (entry && entry.type === 'hash' && entry.value) {
+          const localHash = entry.value as Record<string, string>;
+          const localTs = Number(localHash.updatedAt || 0);
+          const remoteTs = Number(remoteResult.updatedAt || 0);
+          if (localTs > remoteTs) {
+            this.memoryStore.set(key, { ...entry, fetchedAt: Date.now() });
+            return { ...localHash };
+          }
+        }
+        this.memoryStore.set(key, { type: 'hash', value: remoteResult, fetchedAt: Date.now() });
+        this.negativeCache.delete(key);
+        this.scheduleSnapshotSave();
+        return remoteResult;
       }
       this.negativeCache.set(key, Date.now());
     }
@@ -866,11 +878,17 @@ export class UpstashRedisService {
     chatId: string,
     events: TelegramEventPreferences
   ): Promise<void> {
-    const globalHash = await this.hgetall('telegram:global');
-    const userHash = await this.hgetall(`telegram:${userId}`);
+    const existingCfg = await this.getDecryptedTelegramConfig(userId);
+    const [globalHash, userHash, adminHash] = await Promise.all([
+      this.hgetall('telegram:global'),
+      this.hgetall(`telegram:${userId}`),
+      this.hgetall('telegram:usr_admin_default'),
+    ]);
 
-    const existingTokenEnc = globalHash?.botTokenEnc || userHash?.botTokenEnc || '';
-    const existingChatEnc = globalHash?.chatIdEnc || userHash?.chatIdEnc || '';
+    const existingTokenEnc =
+      userHash?.botTokenEnc || globalHash?.botTokenEnc || adminHash?.botTokenEnc || '';
+    const existingChatEnc =
+      userHash?.chatIdEnc || globalHash?.chatIdEnc || adminHash?.chatIdEnc || '';
 
     const cleanedToken = sanitizeTelegramToken(botToken);
     const cleanedChatId = sanitizeTelegramChatId(chatId);
@@ -878,15 +896,28 @@ export class UpstashRedisService {
     const tokenToStore = cleanedToken ? encryptSecret(cleanedToken) : existingTokenEnc;
     const chatToStore = cleanedChatId ? encryptSecret(cleanedChatId) : existingChatEnc;
 
+    const normalizedEvents: TelegramEventPreferences = {
+      tradeOpen: Boolean(events?.tradeOpen ?? existingCfg.events.tradeOpen),
+      tradeClose: Boolean(events?.tradeClose ?? existingCfg.events.tradeClose),
+      killSwitch: Boolean(events?.killSwitch ?? existingCfg.events.killSwitch),
+      criticalError: Boolean(events?.criticalError ?? existingCfg.events.criticalError),
+      healthCheckFail: Boolean(events?.healthCheckFail ?? existingCfg.events.healthCheckFail),
+      dailySummary: Boolean(events?.dailySummary ?? existingCfg.events.dailySummary),
+      strategyRecommendation: Boolean(
+        events?.strategyRecommendation ?? existingCfg.events.strategyRecommendation
+      ),
+      lifecycle: Boolean(events?.lifecycle ?? existingCfg.events.lifecycle),
+    };
+
     const payload = {
       botTokenEnc: tokenToStore,
       chatIdEnc: chatToStore,
-      events: JSON.stringify(events),
+      events: JSON.stringify(normalizedEvents),
       updatedAt: String(Date.now()),
     };
 
-    await this.hset('telegram:global', payload);
     await this.hset(`telegram:${userId}`, payload);
+    await this.hset('telegram:global', payload);
     if (userId !== 'usr_admin_default') {
       await this.hset('telegram:usr_admin_default', payload, undefined, true);
     }
@@ -909,37 +940,44 @@ export class UpstashRedisService {
       lifecycle: false,
     };
 
-    const globalHash = await this.hgetall('telegram:global');
-    const userHash = globalHash?.botTokenEnc ? null : await this.hgetall(`telegram:${userId}`);
-    const adminHash =
-      globalHash?.botTokenEnc || userHash?.botTokenEnc
-        ? null
-        : await this.hgetall('telegram:usr_admin_default');
+    const [userHash, globalHash, adminHash] = await Promise.all([
+      this.hgetall(`telegram:${userId}`),
+      this.hgetall('telegram:global'),
+      userId === 'usr_admin_default' ? Promise.resolve(null) : this.hgetall('telegram:usr_admin_default'),
+    ]);
 
-    const eventsJson = globalHash?.events || userHash?.events || adminHash?.events;
-    let events = { ...defaultEvents };
+    const candidates = [userHash, globalHash, adminHash].filter(
+      (h): h is Record<string, string> => Boolean(h && Object.keys(h).length > 0)
+    );
+    candidates.sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
+
+    const newestWithEvents = candidates.find((c) => Boolean(c.events));
+    const eventsJson = newestWithEvents?.events;
+    let events: TelegramEventPreferences = { ...defaultEvents };
     if (eventsJson) {
       try {
-        events = { ...defaultEvents, ...JSON.parse(eventsJson) };
+        const parsed = JSON.parse(eventsJson) as Partial<TelegramEventPreferences>;
+        events = {
+          tradeOpen: Boolean(parsed.tradeOpen ?? defaultEvents.tradeOpen),
+          tradeClose: Boolean(parsed.tradeClose ?? defaultEvents.tradeClose),
+          killSwitch: Boolean(parsed.killSwitch ?? defaultEvents.killSwitch),
+          criticalError: Boolean(parsed.criticalError ?? defaultEvents.criticalError),
+          healthCheckFail: Boolean(parsed.healthCheckFail ?? defaultEvents.healthCheckFail),
+          dailySummary: Boolean(parsed.dailySummary ?? defaultEvents.dailySummary),
+          strategyRecommendation: Boolean(
+            parsed.strategyRecommendation ?? defaultEvents.strategyRecommendation
+          ),
+          lifecycle: Boolean(parsed.lifecycle ?? defaultEvents.lifecycle),
+        };
       } catch {
         events = { ...defaultEvents };
       }
     }
 
-    const tokenEncSource =
-      globalHash?.botTokenEnc || userHash?.botTokenEnc || adminHash?.botTokenEnc || '';
-    const chatEncSource =
-      globalHash?.chatIdEnc || userHash?.chatIdEnc || adminHash?.chatIdEnc || '';
-
-    if (tokenEncSource && chatEncSource && !globalHash?.botTokenEnc) {
-      const healPayload = {
-        botTokenEnc: tokenEncSource,
-        chatIdEnc: chatEncSource,
-        events: JSON.stringify(events),
-        updatedAt: String(Date.now()),
-      };
-      void this.hset('telegram:global', healPayload, undefined, true);
-    }
+    const newestWithToken = candidates.find((c) => Boolean(c.botTokenEnc));
+    const newestWithChat = candidates.find((c) => Boolean(c.chatIdEnc));
+    const tokenEncSource = newestWithToken?.botTokenEnc || '';
+    const chatEncSource = newestWithChat?.chatIdEnc || '';
 
     const storedToken = sanitizeTelegramToken(
       tokenEncSource ? decryptSecret(tokenEncSource) : ''
@@ -958,6 +996,10 @@ export class UpstashRedisService {
     const chatId = storedChat || envChat;
 
     return { botToken, chatId, events };
+  }
+
+  public async getTelegramConfig(userId: string) {
+    return this.getDecryptedTelegramConfig(userId);
   }
 
   // 5. estado_bot (hash: state, lastTransition, lastActivation, mode, openPositions, kill switch counters, etc.)

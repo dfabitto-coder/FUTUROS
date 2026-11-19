@@ -2,6 +2,17 @@ import React, { useEffect, useState } from 'react';
 import { Bell, Send, ShieldCheck, AlertTriangle } from 'lucide-react';
 import { botApi } from '../api/client';
 
+const DEFAULT_TELEGRAM_EVENTS = {
+  tradeOpen: true,
+  tradeClose: true,
+  killSwitch: true,
+  criticalError: false,
+  healthCheckFail: false,
+  dailySummary: false,
+  strategyRecommendation: false,
+  lifecycle: false,
+};
+
 export const NotificationsPage: React.FC = () => {
   const [botToken, setBotToken] = useState('');
   const [chatId, setChatId] = useState('');
@@ -10,29 +21,42 @@ export const NotificationsPage: React.FC = () => {
   const [configured, setConfigured] = useState(false);
   const [tokenFormatValid, setTokenFormatValid] = useState(true);
 
-  const [events, setEvents] = useState({
-    tradeOpen: true,
-    tradeClose: true,
-    killSwitch: true,
-    criticalError: false,
-    healthCheckFail: false,
-    dailySummary: false,
-    strategyRecommendation: false,
-    lifecycle: false,
-  });
+  const [events, setEvents] = useState(DEFAULT_TELEGRAM_EVENTS);
+  const [hasUnsavedEventChanges, setHasUnsavedEventChanges] = useState(false);
 
   const [feedback, setFeedback] = useState<string | null>(null);
   const [isErrorFeedback, setIsErrorFeedback] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
 
+  const normalizeEvents = (raw?: Partial<typeof DEFAULT_TELEGRAM_EVENTS>) => ({
+    tradeOpen: Boolean(raw?.tradeOpen ?? DEFAULT_TELEGRAM_EVENTS.tradeOpen),
+    tradeClose: Boolean(raw?.tradeClose ?? DEFAULT_TELEGRAM_EVENTS.tradeClose),
+    killSwitch: Boolean(raw?.killSwitch ?? DEFAULT_TELEGRAM_EVENTS.killSwitch),
+    criticalError: Boolean(raw?.criticalError ?? DEFAULT_TELEGRAM_EVENTS.criticalError),
+    healthCheckFail: Boolean(raw?.healthCheckFail ?? DEFAULT_TELEGRAM_EVENTS.healthCheckFail),
+    dailySummary: Boolean(raw?.dailySummary ?? DEFAULT_TELEGRAM_EVENTS.dailySummary),
+    strategyRecommendation: Boolean(
+      raw?.strategyRecommendation ?? DEFAULT_TELEGRAM_EVENTS.strategyRecommendation
+    ),
+    lifecycle: Boolean(raw?.lifecycle ?? DEFAULT_TELEGRAM_EVENTS.lifecycle),
+  });
+
   const loadConfig = async () => {
-    const res = await botApi.getTelegramConfig();
-    setConfigured(res.configured);
-    setTokenFormatValid(res.tokenFormatValid !== false);
-    setMaskedToken(res.maskedToken);
-    setMaskedChatId(res.chatId);
-    setEvents(res.events);
+    try {
+      const res = await botApi.getTelegramConfig();
+      setConfigured(res.configured);
+      setTokenFormatValid(res.tokenFormatValid !== false);
+      setMaskedToken(res.maskedToken);
+      setMaskedChatId(res.chatId);
+      if (res.events) {
+        setEvents(normalizeEvents(res.events));
+        setHasUnsavedEventChanges(false);
+      }
+    } catch (err) {
+      setIsErrorFeedback(true);
+      setFeedback(`Error cargando configuración de Telegram: ${(err as Error).message}`);
+    }
   };
 
   useEffect(() => {
@@ -45,21 +69,27 @@ export const NotificationsPage: React.FC = () => {
     setFeedback(null);
     setIsErrorFeedback(false);
     try {
-      if (botToken.trim() || chatId.trim()) {
-        await botApi.saveCredentials({
-          botToken: botToken.trim() || undefined,
-          chatId: chatId.trim() || undefined,
-        });
-      }
       const res = await botApi.saveTelegramConfig({
         botToken: botToken.trim() || undefined,
         chatId: chatId.trim() || undefined,
         events,
       });
+      const savedEvents = res.config?.events || res.events;
+      if (savedEvents) {
+        setEvents(normalizeEvents(savedEvents));
+      }
+      if (res.config) {
+        setConfigured(res.config.configured);
+        setTokenFormatValid(res.config.tokenFormatValid !== false);
+        setMaskedToken(res.config.maskedToken);
+        setMaskedChatId(res.config.chatId);
+      } else {
+        await loadConfig();
+      }
+      setHasUnsavedEventChanges(false);
       setFeedback(res.message);
       setBotToken('');
       setChatId('');
-      await loadConfig();
     } catch (err) {
       setIsErrorFeedback(true);
       setFeedback(`Error: ${(err as Error).message}`);
@@ -73,11 +103,13 @@ export const NotificationsPage: React.FC = () => {
     setFeedback(null);
     setIsErrorFeedback(false);
     try {
-      if (botToken.trim() || chatId.trim()) {
-        await botApi.saveCredentials({
+      if (botToken.trim() || chatId.trim() || hasUnsavedEventChanges) {
+        await botApi.saveTelegramConfig({
           botToken: botToken.trim() || undefined,
           chatId: chatId.trim() || undefined,
+          events,
         });
+        setHasUnsavedEventChanges(false);
       }
       const res = await botApi.testTelegram({
         botToken: botToken.trim() || undefined,
@@ -98,21 +130,12 @@ export const NotificationsPage: React.FC = () => {
     }
   };
 
-  const toggleEvent = async (key: keyof typeof events) => {
-    const nextEvents = { ...events, [key]: !events[key] };
-    setEvents(nextEvents);
-    setIsErrorFeedback(false);
-    try {
-      await botApi.saveTelegramConfig({
-        botToken: botToken.trim() || undefined,
-        chatId: chatId.trim() || undefined,
-        events: nextEvents,
-      });
-      setFeedback('Preferencias de notificaciones de Telegram guardadas automáticamente.');
-    } catch (err) {
-      setIsErrorFeedback(true);
-      setFeedback(`Error guardando preferencia: ${(err as Error).message}`);
-    }
+  const toggleEvent = (key: keyof typeof events) => {
+    setEvents((prev) => ({
+      ...prev,
+      [key]: !prev[key],
+    }));
+    setHasUnsavedEventChanges(true);
   };
 
   const EVENT_LABELS: Array<{ key: keyof typeof events; title: string; desc: string }> = [

@@ -11,41 +11,69 @@ export const notificationsRouter = Router();
 notificationsRouter.use(requireAuth);
 
 notificationsRouter.get('/', async (req: AuthenticatedRequest, res: Response) => {
-  const cfg = await upstash.getDecryptedTelegramConfig(req.user!.userId);
+  const userId = req.user!.userId;
+  const cfg = await upstash.getDecryptedTelegramConfig(userId);
   const tokenFormatValid = cfg.botToken ? isValidTelegramTokenFormat(cfg.botToken) : false;
+  const vaultToken = upstash.exportEncryptedServerVault(userId) || undefined;
+  if (vaultToken) {
+    const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+    res.cookie('bot_okx_vault', vaultToken, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: isProd,
+      maxAge: 30 * 24 * 3600 * 1000,
+      path: '/',
+    });
+  }
   res.json({
     configured: Boolean(cfg.botToken && cfg.chatId && tokenFormatValid),
     tokenFormatValid,
     maskedToken: cfg.botToken ? maskCredential(cfg.botToken) : '',
     chatId: cfg.chatId ? maskCredential(cfg.chatId) : '',
     events: cfg.events,
+    vaultToken,
   });
 });
 
-notificationsRouter.put('/', async (req: AuthenticatedRequest, res: Response) => {
-  const { botToken, chatId, events } = req.body as {
+const handleSaveNotifications = async (req: AuthenticatedRequest, res: Response) => {
+  const userId = req.user!.userId;
+  const { botToken, chatId, events } = (req.body || {}) as {
     botToken?: string;
     chatId?: string;
-    events: TelegramEventPreferences;
+    events?: Partial<TelegramEventPreferences>;
+  };
+
+  const existingCfg = await upstash.getDecryptedTelegramConfig(userId);
+  const mergedEvents: TelegramEventPreferences = {
+    tradeOpen: Boolean(events?.tradeOpen ?? existingCfg.events.tradeOpen),
+    tradeClose: Boolean(events?.tradeClose ?? existingCfg.events.tradeClose),
+    killSwitch: Boolean(events?.killSwitch ?? existingCfg.events.killSwitch),
+    criticalError: Boolean(events?.criticalError ?? existingCfg.events.criticalError),
+    healthCheckFail: Boolean(events?.healthCheckFail ?? existingCfg.events.healthCheckFail),
+    dailySummary: Boolean(events?.dailySummary ?? existingCfg.events.dailySummary),
+    strategyRecommendation: Boolean(
+      events?.strategyRecommendation ?? existingCfg.events.strategyRecommendation
+    ),
+    lifecycle: Boolean(events?.lifecycle ?? existingCfg.events.lifecycle),
   };
 
   await upstash.saveTelegramConfig(
-    req.user!.userId,
+    userId,
     botToken || '',
     chatId || '',
-    events
+    mergedEvents
   );
 
   await botEngine.recordAudit(
-    req.user!.userId,
+    userId,
     req.user!.email,
     'TELEGRAM_CONFIG_UPDATE',
     'Configuración de Telegram cifrada con AES-256-GCM y preferencias de eventos actualizadas en Upstash'
   );
 
-  const cfg = await upstash.getDecryptedTelegramConfig(req.user!.userId);
+  const cfg = await upstash.getDecryptedTelegramConfig(userId);
   const tokenFormatValid = cfg.botToken ? isValidTelegramTokenFormat(cfg.botToken) : false;
-  const vaultToken = upstash.exportEncryptedServerVault(req.user!.userId) || undefined;
+  const vaultToken = upstash.exportEncryptedServerVault(userId) || undefined;
   if (vaultToken) {
     const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
     res.cookie('bot_okx_vault', vaultToken, {
@@ -61,9 +89,10 @@ notificationsRouter.put('/', async (req: AuthenticatedRequest, res: Response) =>
   res.json({
     ok: true,
     vaultToken,
+    events: cfg.events,
     message: tokenFormatValid
-      ? 'Configuración de Telegram cifrada (AES-256-GCM) y guardada en Upstash.'
-      : 'Guardado en Upstash, pero verifica el formato del Bot Token (debe ser NUMEROS:SECRETO de @BotFather).',
+      ? 'Configuración de Telegram y preferencias de eventos guardadas en Upstash.'
+      : 'Preferencias de eventos guardadas en Upstash.',
     config: {
       configured: Boolean(cfg.botToken && cfg.chatId && tokenFormatValid),
       tokenFormatValid,
@@ -72,7 +101,10 @@ notificationsRouter.put('/', async (req: AuthenticatedRequest, res: Response) =>
       events: cfg.events,
     },
   });
-});
+};
+
+notificationsRouter.put('/', handleSaveNotifications);
+notificationsRouter.post('/', handleSaveNotifications);
 
 notificationsRouter.post('/test', async (req: AuthenticatedRequest, res: Response) => {
   const { botToken, chatId } = (req.body || {}) as {

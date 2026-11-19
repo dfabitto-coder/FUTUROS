@@ -64,14 +64,20 @@ function resolveRelativeApiUrl(path: string): string {
   return `${BASE_API_PREFIX}${cleanPath}`;
 }
 
+const VAULT_STORAGE_KEY = 'bot_okx_vault_token';
+
 async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getStoredSessionToken();
+  const vaultToken = localStorage.getItem(VAULT_STORAGE_KEY);
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options.headers as Record<string, string>) || {}),
   };
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
+  }
+  if (vaultToken && vaultToken.startsWith('v1.')) {
+    headers['x-bot-vault'] = vaultToken;
   }
 
   const relativeUrl = resolveRelativeApiUrl(path);
@@ -88,6 +94,9 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
   }
 
   const data = await res.json().catch(() => ({}));
+  if (typeof data?.vaultToken === 'string' && data.vaultToken.startsWith('v1.')) {
+    localStorage.setItem(VAULT_STORAGE_KEY, data.vaultToken);
+  }
   if (!res.ok) {
     if (res.status === 502 || res.status === 503 || res.status === 504) {
       throw new Error(NETWORK_CONNECTION_ERROR_MSG);
@@ -454,6 +463,7 @@ export const botApi = {
       tokenFormatValid?: boolean;
       maskedToken: string;
       chatId: string;
+      vaultToken?: string;
       events: {
         tradeOpen: boolean;
         tradeClose: boolean;
@@ -479,7 +489,37 @@ export const botApi = {
       lifecycle: boolean;
     };
   }) =>
-    apiRequest<{ ok: boolean; message: string }>('/api/notifications', {
+    apiRequest<{
+      ok: boolean;
+      message: string;
+      vaultToken?: string;
+      events?: {
+        tradeOpen: boolean;
+        tradeClose: boolean;
+        killSwitch: boolean;
+        criticalError: boolean;
+        healthCheckFail: boolean;
+        dailySummary: boolean;
+        strategyRecommendation: boolean;
+        lifecycle: boolean;
+      };
+      config?: {
+        configured: boolean;
+        tokenFormatValid?: boolean;
+        maskedToken: string;
+        chatId: string;
+        events: {
+          tradeOpen: boolean;
+          tradeClose: boolean;
+          killSwitch: boolean;
+          criticalError: boolean;
+          healthCheckFail: boolean;
+          dailySummary: boolean;
+          strategyRecommendation: boolean;
+          lifecycle: boolean;
+        };
+      };
+    }>('/api/notifications', {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
