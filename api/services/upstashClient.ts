@@ -1254,12 +1254,15 @@ export class UpstashRedisService {
   }
 
   // 13. lab_jobs:<jobId> (estado y progreso de trabajos asíncronos de Grid Search y Walk-Forward)
-  public async saveLabJob(job: LabJobRecord, ttlSeconds = 3600): Promise<void> {
-    await this.set(`lab_jobs:${job.jobId}`, JSON.stringify(job), ttlSeconds);
+  public async saveLabJob(job: LabJobRecord, ttlSeconds = 300): Promise<void> {
+    const effectiveTtl = Math.max(300, ttlSeconds);
+    await this.set(`lab_jobs:${job.jobId}`, JSON.stringify(job), effectiveTtl);
   }
 
   public async getLabJob(jobId: string): Promise<LabJobRecord | null> {
-    const raw = await this.get(`lab_jobs:${jobId}`);
+    const key = `lab_jobs:${jobId}`;
+    this.negativeCache.delete(key);
+    const raw = await this.get(key);
     if (!raw) return null;
     try {
       return JSON.parse(raw) as LabJobRecord;

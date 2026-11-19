@@ -50,11 +50,11 @@ export async function runGridSearchOptimization(params: {
 }> {
   const { userId, instId, baseConfig, ranges, onProgress, shouldAbort } = params;
 
-  const emaFastValues = ranges?.emaFastValues || [9, 12, 15, 20];
-  const emaSlowValues = ranges?.emaSlowValues || [26, 35, 50];
-  const stopLossValues = ranges?.stopLossValues || [1.0, 1.5, 2.0];
-  const takeProfitValues = ranges?.takeProfitValues || [2.0, 3.0, 4.5];
-  const minTradesRequired = ranges?.minTradesRequired ?? 20;
+  const emaFastValues = ranges?.emaFastValues || [12, 20];
+  const emaSlowValues = ranges?.emaSlowValues || [35, 50];
+  const stopLossValues = ranges?.stopLossValues || [1.5, 2.0];
+  const takeProfitValues = ranges?.takeProfitValues || [3.0, 4.0];
+  const minTradesRequired = ranges?.minTradesRequired ?? 15;
 
   // Load or download 30 days of historical candles from OKX
   const targetCandles = getCandlesCountFor30Days(baseConfig.executionTimeframe);
@@ -85,7 +85,7 @@ export async function runGridSearchOptimization(params: {
       if (emaFast >= emaSlow) continue;
       for (const stopLossPercent of stopLossValues) {
         for (const takeProfitPercent of takeProfitValues) {
-          if (combinations.length < 500) {
+          if (combinations.length < 24) {
             combinations.push({
               emaFast,
               emaSlow,

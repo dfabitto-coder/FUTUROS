@@ -168,73 +168,86 @@ async function enqueueBackgroundLabJob(params: {
 
   await upstash.saveLabJob(initialRecord);
 
-  setImmediate(() => {
-    void (async () => {
-      let abortedByTimeout = false;
-      let finished = false;
+  const jobPromise = (async () => {
+    let abortedByTimeout = false;
+    let finished = false;
 
-      const currentJob: LabJobRecord = {
-        ...initialRecord,
-        status: 'running',
-        progress: 5,
-        stage: 'Preparando datos históricos de 30 días...',
-        updatedAt: Date.now(),
-      };
-      await upstash.saveLabJob(currentJob);
+    const currentJob: LabJobRecord = {
+      ...initialRecord,
+      status: 'running',
+      progress: 5,
+      stage: 'Preparando datos históricos de 30 días...',
+      updatedAt: Date.now(),
+    };
+    await upstash.saveLabJob(currentJob, 300);
 
-      const timeoutTimer = setTimeout(() => {
-        if (finished) return;
-        abortedByTimeout = true;
-        finished = true;
-        void upstash.saveLabJob({
+    const timeoutTimer = setTimeout(() => {
+      if (finished) return;
+      abortedByTimeout = true;
+      finished = true;
+      void upstash.saveLabJob(
+        {
           ...currentJob,
           status: 'failed',
           stage: 'Tiempo máximo de ejecución agotado (5 minutos).',
           error: 'El trabajo excedió el tiempo máximo de ejecución permitido (5 minutos).',
           updatedAt: Date.now(),
-        });
-      }, MAX_LAB_JOB_DURATION_MS);
+        },
+        300
+      );
+    }, MAX_LAB_JOB_DURATION_MS);
 
-      const onProgress = async (progress: number, stage: string) => {
-        if (abortedByTimeout || finished) return;
-        currentJob.status = 'running';
-        currentJob.progress = Math.max(1, Math.min(99, progress));
-        currentJob.stage = stage;
-        currentJob.updatedAt = Date.now();
-        await upstash.saveLabJob(currentJob);
-      };
+    const onProgress = async (progress: number, stage: string) => {
+      if (abortedByTimeout || finished) return;
+      currentJob.status = 'running';
+      currentJob.progress = Math.max(1, Math.min(99, progress));
+      currentJob.stage = stage;
+      currentJob.updatedAt = Date.now();
+      await upstash.saveLabJob(currentJob, 300);
+    };
 
-      const shouldAbort = () => abortedByTimeout;
+    const shouldAbort = () => abortedByTimeout;
 
-      try {
-        const result = await params.runner(onProgress, shouldAbort);
-        if (abortedByTimeout || finished) return;
-        finished = true;
-        clearTimeout(timeoutTimer);
+    try {
+      const result = await params.runner(onProgress, shouldAbort);
+      if (abortedByTimeout || finished) return;
+      finished = true;
+      clearTimeout(timeoutTimer);
 
-        await upstash.saveLabJob({
+      await upstash.saveLabJob(
+        {
           ...currentJob,
           status: 'completed',
           progress: 100,
           stage: 'Cálculo completado con éxito.',
           result,
           updatedAt: Date.now(),
-        });
-      } catch (err) {
-        if (abortedByTimeout || finished) return;
-        finished = true;
-        clearTimeout(timeoutTimer);
+        },
+        300
+      );
+    } catch (err) {
+      if (abortedByTimeout || finished) return;
+      finished = true;
+      clearTimeout(timeoutTimer);
 
-        await upstash.saveLabJob({
+      await upstash.saveLabJob(
+        {
           ...currentJob,
           status: 'failed',
           stage: 'Error durante la ejecución.',
           error: (err as Error).message || 'Error desconocido en el trabajo en segundo plano.',
           updatedAt: Date.now(),
-        });
-      }
-    })();
-  });
+        },
+        300
+      );
+    }
+  })();
+
+  // Wait up to 6 seconds for fast jobs (like 16-combination Grid Search) to finish before Vercel freezes the serverless function
+  await Promise.race([
+    jobPromise,
+    new Promise<void>((resolve) => setTimeout(resolve, 6000)),
+  ]);
 
   return jobId;
 }
@@ -246,7 +259,7 @@ const handleGridSearchRequest = async (req: AuthenticatedRequest, res: Response)
       minTradesRequired?: number;
     };
     const targetInstId = instId || 'BTC-USDT-SWAP';
-    const targetMinTrades = minTradesRequired ?? 20;
+    const targetMinTrades = minTradesRequired ?? 15;
     const userId = req.user!.userId;
     const baseConfig = botEngine.getConfig();
 
