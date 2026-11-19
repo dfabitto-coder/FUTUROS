@@ -92,7 +92,7 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
   const [selectedRiskProfile, setSelectedRiskProfile] = useState<RiskProfile>(
     resolveActiveRiskProfile(config)
   );
-  const [minTrades, setMinTrades] = useState(20);
+  const [minTrades, setMinTrades] = useState(15);
   const [inSampleRatio, setInSampleRatio] = useState(0.7);
 
   const [runningMode, setRunningMode] = useState<string | null>(null);
@@ -103,8 +103,10 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
   // Background Job Polling State
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [jobProgress, setJobProgress] = useState<number>(0);
+  const [jobTotal, setJobTotal] = useState<number>(16);
   const [jobStage, setJobStage] = useState<string>('');
   const pollTimerRef = useRef<number | null>(null);
+  const gridPollIntervalRef = useRef<number | null>(null);
 
   const [btResult, setBtResult] = useState<{
     instId: string;
@@ -179,6 +181,10 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
     if (pollTimerRef.current !== null) {
       window.clearTimeout(pollTimerRef.current);
       pollTimerRef.current = null;
+    }
+    if (gridPollIntervalRef.current !== null) {
+      window.clearInterval(gridPollIntervalRef.current);
+      gridPollIntervalRef.current = null;
     }
   }, []);
 
@@ -349,18 +355,99 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
     }
   };
 
+  const startGridSearchPolling = useCallback(
+    (jobId: string) => {
+      stopPolling();
+      let consecutiveErrors = 0;
+
+      gridPollIntervalRef.current = window.setInterval(async () => {
+        try {
+          const job = await botApi.getGridSearchJobStatus(jobId);
+          consecutiveErrors = 0;
+
+          const current = typeof job.progress === 'number' ? job.progress : 0;
+          const total = typeof job.total === 'number' && job.total > 0 ? job.total : 16;
+          const percent = Math.min(100, Math.round((current / total) * 100));
+
+          setJobTotal(total);
+          setJobProgress(percent);
+          setJobStage(
+            current === 0
+              ? 'Cargando historial de velas y preparando las 16 combinaciones...'
+              : `Evaluando combinación ${current} de ${total} (${percent}%)...`
+          );
+
+          if (job.status === 'completed') {
+            stopPolling();
+            setRunningMode(null);
+            setActiveJobId(null);
+            setIsErrorFeedback(false);
+
+            if (job.result && typeof job.result === 'object') {
+              const report = job.result as GridSearchReportPayload;
+              setOptReport(report);
+              const totalTested = report?.totalCombinationsTested ?? total;
+              const qualified = report?.qualifiedCount ?? 0;
+              setFeedback(
+                `Grid Search finalizado: ${totalTested} combinaciones evaluadas, ${qualified} calificadas con >= ${minTrades} trades.`
+              );
+            } else {
+              setFeedback('Grid Search completado en segundo plano.');
+            }
+
+            if (job.proposals && Array.isArray(job.proposals)) {
+              setProposals(job.proposals);
+            } else {
+              await loadProposals();
+            }
+            return;
+          }
+
+          if (job.status === 'failed') {
+            stopPolling();
+            setRunningMode(null);
+            setActiveJobId(null);
+            setIsErrorFeedback(true);
+            setFeedback(
+              `Error en Grid Search: ${job.error || 'El trabajo falló o expiró en Upstash.'}`
+            );
+          }
+        } catch (err) {
+          consecutiveErrors += 1;
+          if (consecutiveErrors <= 4) {
+            setJobStage('Reconectando con el servidor para consultar progreso...');
+            return;
+          }
+          stopPolling();
+          setRunningMode(null);
+          setActiveJobId(null);
+          setIsErrorFeedback(true);
+          setFeedback(formatLabError(err));
+        }
+      }, 2000);
+    },
+    [loadProposals, minTrades, stopPolling]
+  );
+
   const handleRunOptimizer = async () => {
     stopPolling();
     setRunningMode('optimizer');
     setFeedback(null);
     setIsErrorFeedback(false);
-    setJobProgress(5);
-    setJobStage('Iniciando Grid Search en segundo plano...');
+    setJobTotal(16);
+    setJobProgress(0);
+    setJobStage('Iniciando Grid Search asíncrono (0 / 16 combinaciones)...');
     try {
-      const res = await botApi.startGridSearchJob(selectedPair, minTrades);
+      const res = await botApi.startGridSearchJob({
+        instId: selectedPair,
+        timeframe,
+        riskProfile: selectedRiskProfile,
+        candlesCount,
+        minTradesRequired: minTrades,
+      });
       if (res?.jobId) {
         setActiveJobId(res.jobId);
-        pollBackgroundJob(res.jobId, 'grid-search', 0);
+        startGridSearchPolling(res.jobId);
       } else {
         setRunningMode(null);
       }
@@ -579,19 +666,23 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-semibold text-sky-200">
                 <Loader2 className="h-4 w-4 animate-spin text-sky-400 shrink-0" />
-                <span>Procesando... (puede tardar unos minutos)</span>
+                <span>
+                  {runningMode === 'optimizer'
+                    ? `Ejecutando Grid Search (${Math.round((jobProgress / 100) * jobTotal)} / ${jobTotal} combinaciones)`
+                    : 'Procesando... (puede tardar unos minutos)'}
+                </span>
               </div>
               <span className="font-mono text-sky-300 font-bold tabular-nums">
-                {jobProgress}% {activeJobId ? `· Job ${activeJobId.slice(0, 8)}` : ''}
+                {jobProgress}% {activeJobId ? `· Job ${activeJobId}` : ''}
               </span>
             </div>
             <progress
-              value={Math.max(5, Math.min(100, jobProgress))}
+              value={Math.max(0, Math.min(100, jobProgress))}
               max={100}
               className="w-full h-2 rounded-full overflow-hidden [&::-webkit-progress-bar]:bg-slate-800 [&::-webkit-progress-value]:bg-sky-500 [&::-moz-progress-bar]:bg-sky-500"
             />
             <div className="text-[11px] font-mono text-slate-300">
-              {jobStage || 'Consultando progreso en Upstash Redis cada 3 segundos...'}
+              {jobStage || 'Consultando progreso en Upstash Redis cada 2 segundos...'}
             </div>
           </div>
         )}

@@ -375,15 +375,30 @@ export const botApi = {
       method: 'POST',
       body: JSON.stringify(params),
     }),
-  startGridSearchJob: (instId: string, minTradesRequired = 20) =>
+  startGridSearchJob: (params: {
+    instId: string;
+    timeframe?: string;
+    riskProfile?: RiskProfile;
+    candlesCount?: number;
+    minTradesRequired?: number;
+  }) =>
     apiRequest<{
-      ok: boolean;
-      status: 'processing';
+      ok?: boolean;
+      status: 'started';
       jobId: string;
-    }>('/api/lab/grid-search', {
+    }>('/api/proposals/grid-search', {
       method: 'POST',
-      body: JSON.stringify({ instId, minTradesRequired }),
+      body: JSON.stringify(params),
     }),
+  getGridSearchJobStatus: (jobId: string) =>
+    apiRequest<{
+      status: 'running' | 'completed' | 'failed';
+      progress: number;
+      total: number;
+      result: unknown | null;
+      error?: string;
+      proposals?: StrategyProposal[];
+    }>(`/api/proposals/grid-search/${encodeURIComponent(jobId)}`),
   startWalkForwardJob: (instId: string, inSampleRatio = 0.7) =>
     apiRequest<{
       ok: boolean;

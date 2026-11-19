@@ -9,7 +9,7 @@ import {
   loadOrDownloadHistoricalCandles,
   runBacktestSimulation,
 } from '../backtest/backtester.js';
-import { runGridSearchOptimization } from '../backtest/optimizer.js';
+import { runGridSearch, runGridSearchOptimization } from '../backtest/optimizer.js';
 import { runWalkForwardValidation } from '../backtest/walkForward.js';
 import { metaController } from '../strategy/metaController.js';
 import { RISK_PROFILES } from '../config/strategy.config.js';
@@ -168,133 +168,240 @@ async function enqueueBackgroundLabJob(params: {
 
   await upstash.saveLabJob(initialRecord);
 
-  const jobPromise = (async () => {
-    let abortedByTimeout = false;
-    let finished = false;
+  setImmediate(() => {
+    void (async () => {
+      let abortedByTimeout = false;
+      let finished = false;
 
-    const currentJob: LabJobRecord = {
-      ...initialRecord,
-      status: 'running',
-      progress: 5,
-      stage: 'Preparando datos históricos de 30 días...',
-      updatedAt: Date.now(),
-    };
-    await upstash.saveLabJob(currentJob, 300);
-
-    const timeoutTimer = setTimeout(() => {
-      if (finished) return;
-      abortedByTimeout = true;
-      finished = true;
-      void upstash.saveLabJob(
-        {
-          ...currentJob,
-          status: 'failed',
-          stage: 'Tiempo máximo de ejecución agotado (5 minutos).',
-          error: 'El trabajo excedió el tiempo máximo de ejecución permitido (5 minutos).',
-          updatedAt: Date.now(),
-        },
-        300
-      );
-    }, MAX_LAB_JOB_DURATION_MS);
-
-    const onProgress = async (progress: number, stage: string) => {
-      if (abortedByTimeout || finished) return;
-      currentJob.status = 'running';
-      currentJob.progress = Math.max(1, Math.min(99, progress));
-      currentJob.stage = stage;
-      currentJob.updatedAt = Date.now();
+      const currentJob: LabJobRecord = {
+        ...initialRecord,
+        status: 'running',
+        progress: 5,
+        stage: 'Preparando datos históricos de 30 días...',
+        updatedAt: Date.now(),
+      };
       await upstash.saveLabJob(currentJob, 300);
-    };
 
-    const shouldAbort = () => abortedByTimeout;
+      const timeoutTimer = setTimeout(() => {
+        if (finished) return;
+        abortedByTimeout = true;
+        finished = true;
+        void upstash.saveLabJob(
+          {
+            ...currentJob,
+            status: 'failed',
+            stage: 'Tiempo máximo de ejecución agotado (5 minutos).',
+            error: 'El trabajo excedió el tiempo máximo de ejecución permitido (5 minutos).',
+            updatedAt: Date.now(),
+          },
+          300
+        );
+      }, MAX_LAB_JOB_DURATION_MS);
 
-    try {
-      const result = await params.runner(onProgress, shouldAbort);
-      if (abortedByTimeout || finished) return;
-      finished = true;
-      clearTimeout(timeoutTimer);
+      const onProgress = async (progress: number, stage: string) => {
+        if (abortedByTimeout || finished) return;
+        currentJob.status = 'running';
+        currentJob.progress = Math.max(1, Math.min(99, progress));
+        currentJob.stage = stage;
+        currentJob.updatedAt = Date.now();
+        await upstash.saveLabJob(currentJob, 300);
+      };
 
-      await upstash.saveLabJob(
-        {
-          ...currentJob,
-          status: 'completed',
-          progress: 100,
-          stage: 'Cálculo completado con éxito.',
-          result,
-          updatedAt: Date.now(),
-        },
-        300
-      );
-    } catch (err) {
-      if (abortedByTimeout || finished) return;
-      finished = true;
-      clearTimeout(timeoutTimer);
+      const shouldAbort = () => abortedByTimeout;
 
-      await upstash.saveLabJob(
-        {
-          ...currentJob,
-          status: 'failed',
-          stage: 'Error durante la ejecución.',
-          error: (err as Error).message || 'Error desconocido en el trabajo en segundo plano.',
-          updatedAt: Date.now(),
-        },
-        300
-      );
-    }
-  })();
+      try {
+        const result = await params.runner(onProgress, shouldAbort);
+        if (abortedByTimeout || finished) return;
+        finished = true;
+        clearTimeout(timeoutTimer);
 
-  // Wait up to 6 seconds for fast jobs (like 16-combination Grid Search) to finish before Vercel freezes the serverless function
-  await Promise.race([
-    jobPromise,
-    new Promise<void>((resolve) => setTimeout(resolve, 6000)),
-  ]);
+        await upstash.saveLabJob(
+          {
+            ...currentJob,
+            status: 'completed',
+            progress: 100,
+            stage: 'Cálculo completado con éxito.',
+            result,
+            updatedAt: Date.now(),
+          },
+          300
+        );
+      } catch (err) {
+        if (abortedByTimeout || finished) return;
+        finished = true;
+        clearTimeout(timeoutTimer);
+
+        await upstash.saveLabJob(
+          {
+            ...currentJob,
+            status: 'failed',
+            stage: 'Error durante la ejecución.',
+            error: (err as Error).message || 'Error desconocido en el trabajo en segundo plano.',
+            updatedAt: Date.now(),
+          },
+          300
+        );
+      }
+    })();
+  });
 
   return jobId;
 }
 
+// 1. POST /api/proposals/grid-search (non-blocking background Grid Search job)
 const handleGridSearchRequest = async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { instId, minTradesRequired } = (req.body || {}) as {
+    const { instId, timeframe, riskProfile, candlesCount, minTradesRequired } = (req.body || {}) as {
       instId?: string;
+      timeframe?: string;
+      riskProfile?: RiskProfile;
+      candlesCount?: number;
       minTradesRequired?: number;
     };
     const targetInstId = instId || 'BTC-USDT-SWAP';
     const targetMinTrades = minTradesRequired ?? 15;
     const userId = req.user!.userId;
     const baseConfig = botEngine.getConfig();
+    const profileConfig =
+      riskProfile && RISK_PROFILES[riskProfile] ? RISK_PROFILES[riskProfile].config : {};
+    const mergedConfig: StrategyConfig = {
+      ...baseConfig,
+      ...profileConfig,
+    };
 
-    const jobId = await enqueueBackgroundLabJob({
-      userId,
-      type: 'grid-search',
-      instId: targetInstId,
-      runner: async (onProgress, shouldAbort) => {
-        const report = await runGridSearchOptimization({
-          userId,
-          instId: targetInstId,
-          baseConfig,
-          ranges: { minTradesRequired: targetMinTrades },
-          onProgress,
-          shouldAbort,
-        });
+    const jobId = `grid-${Date.now()}`;
+    const totalCombinations = 16;
 
-        await botEngine.log(
-          'INFO',
-          'Optimizer',
-          `Grid Search completado en ${targetInstId}: ${report.totalCombinationsTested} combinaciones probadas (${report.qualifiedCount} calificadas >= ${targetMinTrades} trades). Propuesta pendiente generada en Upstash.`
-        );
-        return report;
+    // Save initial state in Upstash (`grid_job:<jobId>`) with 300s TTL
+    await upstash.saveGridJob(
+      jobId,
+      {
+        status: 'running',
+        progress: 0,
+        total: totalCombinations,
+        result: null,
       },
+      300
+    );
+
+    // Launch Grid Search asynchronously in the background without blocking HTTP response
+    setImmediate(() => {
+      void (async () => {
+        let lastProgress = 0;
+        let lastTotal = totalCombinations;
+        try {
+          const report = await runGridSearch({
+            userId,
+            instId: targetInstId,
+            timeframe: timeframe || mergedConfig.executionTimeframe,
+            candlesCount,
+            baseConfig: mergedConfig,
+            ranges: { minTradesRequired: targetMinTrades },
+            onProgress: async (current, total) => {
+              lastProgress = current;
+              lastTotal = total;
+              await upstash.saveGridJob(
+                jobId,
+                {
+                  status: 'running',
+                  progress: current,
+                  total,
+                  result: null,
+                },
+                300
+              );
+            },
+          });
+
+          await upstash.saveGridJob(
+            jobId,
+            {
+              status: 'completed',
+              progress: report.totalCombinationsTested,
+              total: report.totalCombinationsTested,
+              result: report,
+            },
+            300
+          );
+
+          await botEngine.log(
+            'INFO',
+            'Optimizer',
+            `Grid Search completado en ${targetInstId}: ${report.totalCombinationsTested} combinaciones probadas (${report.qualifiedCount} calificadas >= ${targetMinTrades} trades). Propuesta pendiente generada en Upstash.`
+          );
+        } catch (err) {
+          await upstash.saveGridJob(
+            jobId,
+            {
+              status: 'failed',
+              progress: lastProgress,
+              total: lastTotal,
+              result: null,
+              error: (err as Error).message || 'Error ejecutando Grid Search en segundo plano.',
+            },
+            300
+          );
+        }
+      })();
     });
 
-    res.json({ ok: true, status: 'processing', jobId });
+    res.json({ ok: true, jobId, status: 'started' });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }
 };
 
-// Support both /api/lab/grid-search and /api/proposals/optimize
+// 2. GET /api/proposals/grid-search/:jobId (poll progress & result from Upstash `grid_job:<jobId>`)
+const handleGetGridSearchJob = async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { jobId } = req.params;
+    const job = await upstash.getGridJob(jobId);
+    if (!job) {
+      res.status(404).json({
+        status: 'failed',
+        progress: 0,
+        total: 16,
+        result: null,
+        error: 'Trabajo no encontrado en Upstash o expirado.',
+      });
+      return;
+    }
+
+    if (job.status === 'completed') {
+      const proposals = await upstash.getProposals(req.user!.userId);
+      res.json({
+        status: job.status,
+        progress: job.progress,
+        total: job.total,
+        result: job.result,
+        error: job.error,
+        proposals,
+      });
+      return;
+    }
+
+    res.json({
+      status: job.status,
+      progress: job.progress,
+      total: job.total,
+      result: job.result,
+      error: job.error,
+    });
+  } catch (err) {
+    res.status(500).json({
+      status: 'failed',
+      progress: 0,
+      total: 16,
+      result: null,
+      error: (err as Error).message,
+    });
+  }
+};
+
+// Support both /api/proposals/grid-search and /api/lab/grid-search
 proposalsRouter.post('/grid-search', handleGridSearchRequest);
 proposalsRouter.post('/optimize', handleGridSearchRequest);
+proposalsRouter.get('/grid-search/:jobId', handleGetGridSearchJob);
 
 proposalsRouter.post('/walk-forward', async (req: AuthenticatedRequest, res: Response) => {
   try {

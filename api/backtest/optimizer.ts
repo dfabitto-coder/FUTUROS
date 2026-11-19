@@ -30,48 +30,42 @@ export interface GridCandidateResult {
 }
 
 /**
- * Grid Search Parameter Optimizer
- * - Maximum 500 parameter combinations on 30 days of historical candles (with fees & slippage).
- * - Rejects combinations with fewer than 20 trades (configurable).
+ * Grid Search Parameter Optimizer (16 Combinations: 2 × 2 × 2 × 2)
+ * - Evaluates 16 parameter combinations on 30 days of historical candles (with fees & slippage).
+ * - Filters combinations with minTradesRequired = 15 and sorts by Profit Factor.
+ * - Reports progress (current, total) after every combination.
  * - Persists the winning parameter proposal in Upstash (`propuestas:<userId>`), requiring manual approval.
  */
-export async function runGridSearchOptimization(params: {
+export async function runGridSearch(params: {
   userId: string;
   instId: string;
+  timeframe?: string;
+  candlesCount?: number;
   baseConfig: StrategyConfig;
   ranges?: Partial<GridSearchRanges>;
-  onProgress?: (progress: number, stage: string) => Promise<void>;
+  onProgress?: (current: number, total: number) => Promise<void>;
   shouldAbort?: () => boolean;
 }): Promise<{
+  bestParams: {
+    emaFast: number;
+    emaSlow: number;
+    stopLossPercent: number;
+    takeProfitPercent: number;
+  } | null;
+  profitFactor: number;
   totalCombinationsTested: number;
   qualifiedCount: number;
   topCandidates: GridCandidateResult[];
   proposal: StrategyProposal | null;
 }> {
   const { userId, instId, baseConfig, ranges, onProgress, shouldAbort } = params;
+  const targetTimeframe = params.timeframe || baseConfig.executionTimeframe;
 
   const emaFastValues = ranges?.emaFastValues || [12, 20];
   const emaSlowValues = ranges?.emaSlowValues || [35, 50];
   const stopLossValues = ranges?.stopLossValues || [1.5, 2.0];
   const takeProfitValues = ranges?.takeProfitValues || [3.0, 4.0];
   const minTradesRequired = ranges?.minTradesRequired ?? 15;
-
-  // Load or download 30 days of historical candles from OKX
-  const targetCandles = getCandlesCountFor30Days(baseConfig.executionTimeframe);
-  await onProgress?.(
-    5,
-    `Descargando historial de 30 días (${targetCandles} velas de ${baseConfig.executionTimeframe}) para ${instId}...`
-  );
-  const { candles } = await loadOrDownloadHistoricalCandles(
-    instId,
-    baseConfig.executionTimeframe,
-    targetCandles
-  );
-  if (shouldAbort?.()) {
-    throw new Error('Tiempo máximo de ejecución excedido (5 minutos).');
-  }
-
-  const regime = detectMarketRegime(candles).regime;
 
   const combinations: Array<{
     emaFast: number;
@@ -98,20 +92,32 @@ export async function runGridSearchOptimization(params: {
     }
   }
 
-  await onProgress?.(
-    15,
-    `Historial cargado (${candles.length} velas). Evaluando ${combinations.length} combinaciones de parámetros...`
+  // Load or download 30 days of historical candles from OKX
+  const targetCandles =
+    params.candlesCount && params.candlesCount > 100
+      ? params.candlesCount
+      : getCandlesCountFor30Days(targetTimeframe);
+  const { candles } = await loadOrDownloadHistoricalCandles(
+    instId,
+    targetTimeframe,
+    targetCandles
   );
+  if (shouldAbort?.()) {
+    throw new Error('Tiempo máximo de ejecución excedido (5 minutos).');
+  }
 
+  const regime = detectMarketRegime(candles).regime;
   const results: GridCandidateResult[] = [];
+  const total = combinations.length;
 
-  for (let idx = 0; idx < combinations.length; idx++) {
+  for (let idx = 0; idx < total; idx++) {
     if (shouldAbort?.()) {
       throw new Error('Tiempo máximo de ejecución excedido (5 minutos).');
     }
     const combo = combinations[idx];
     const testConfig: StrategyConfig = {
       ...baseConfig,
+      executionTimeframe: targetTimeframe as StrategyConfig['executionTimeframe'],
       emaFast: combo.emaFast,
       emaSlow: combo.emaSlow,
       stopLossPercent: combo.stopLossPercent,
@@ -123,7 +129,7 @@ export async function runGridSearchOptimization(params: {
 
     const sim = await runBacktestSimulation({
       instId,
-      timeframe: baseConfig.executionTimeframe,
+      timeframe: targetTimeframe,
       config: testConfig,
       candlesOverride: candles,
     });
@@ -145,14 +151,9 @@ export async function runGridSearchOptimization(params: {
       qualified,
     });
 
-    if ((idx + 1) % 4 === 0 || idx === combinations.length - 1) {
-      const pct = Math.min(95, 15 + Math.round(((idx + 1) / combinations.length) * 80));
-      await onProgress?.(
-        pct,
-        `Evaluando combinación ${idx + 1} de ${combinations.length} (${instId})...`
-      );
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
+    // Update progress in Upstash after every combination (1..16) and yield event loop
+    await onProgress?.(idx + 1, total);
+    await new Promise<void>((resolve) => setImmediate(resolve));
   }
 
   const qualifiedList = results
@@ -173,7 +174,7 @@ export async function runGridSearchOptimization(params: {
       createdAt: Date.now(),
       status: 'pending',
       instId,
-      timeframe: baseConfig.executionTimeframe,
+      timeframe: targetTimeframe,
       regime,
       proposedParams: {
         emaFast: best.emaFast,
@@ -197,9 +198,21 @@ export async function runGridSearchOptimization(params: {
   }
 
   return {
+    bestParams: best
+      ? {
+          emaFast: best.emaFast,
+          emaSlow: best.emaSlow,
+          stopLossPercent: best.stopLossPercent,
+          takeProfitPercent: best.takeProfitPercent,
+        }
+      : null,
+    profitFactor: best ? best.profitFactor : 0,
     totalCombinationsTested: combinations.length,
     qualifiedCount: qualifiedList.length,
     topCandidates: (qualifiedList.length > 0 ? qualifiedList : sortedAll).slice(0, 10),
     proposal,
   };
 }
+
+export const runGridSearchOptimization = runGridSearch;
+

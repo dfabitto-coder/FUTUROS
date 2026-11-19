@@ -46,6 +46,9 @@ function isLocalOnlyKey(key: string): boolean {
 }
 
 function getReadCacheTtlMs(key: string): number {
+  if (key.startsWith('grid_job:') || key.startsWith('lab_jobs:')) {
+    return 1_000; // 1 second read cache for live background job polling
+  }
   if (
     key.startsWith('credenciales:') ||
     key.startsWith('telegram:') ||
@@ -1253,7 +1256,7 @@ export class UpstashRedisService {
     return out;
   }
 
-  // 13. lab_jobs:<jobId> (estado y progreso de trabajos asíncronos de Grid Search y Walk-Forward)
+  // 13. lab_jobs:<jobId> (estado y progreso de trabajos asíncronos de Walk-Forward)
   public async saveLabJob(job: LabJobRecord, ttlSeconds = 300): Promise<void> {
     const effectiveTtl = Math.max(300, ttlSeconds);
     await this.set(`lab_jobs:${job.jobId}`, JSON.stringify(job), effectiveTtl);
@@ -1270,6 +1273,32 @@ export class UpstashRedisService {
       return null;
     }
   }
+
+  // 14. grid_job:<jobId> (estado, progreso combinación por combinación y resultado del Grid Search asíncrono con TTL de 300s)
+  public async saveGridJob(jobId: string, data: GridJobData, ttlSeconds = 300): Promise<void> {
+    const effectiveTtl = Math.max(300, ttlSeconds);
+    await this.set(`grid_job:${jobId}`, JSON.stringify(data), effectiveTtl);
+  }
+
+  public async getGridJob(jobId: string): Promise<GridJobData | null> {
+    const key = `grid_job:${jobId}`;
+    this.negativeCache.delete(key);
+    const raw = await this.get(key);
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as GridJobData;
+    } catch {
+      return null;
+    }
+  }
+}
+
+export interface GridJobData {
+  status: 'running' | 'completed' | 'failed';
+  progress: number;
+  total: number;
+  result: unknown | null;
+  error?: string;
 }
 
 export interface LabJobRecord {
