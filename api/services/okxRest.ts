@@ -309,21 +309,22 @@ export class OkxRestClient {
       return cached.config;
     }
 
-    // If credentials DO exist in Upstash (!res.noCredentials), never say "Sin credenciales OKX configuradas"
+    // If credentials DO exist in Upstash (!res.noCredentials) but the request to OKX failed,
+    // return connected: false and posMode: 'unknown' so placeOrder aborts safely instead of trading blindly.
     if (!res.noCredentials) {
-      const credsConnectedFallback: OkxAccountConfig = {
-        acctLv: '2',
+      const credsErrorFallback: OkxAccountConfig = {
+        acctLv: 'unknown',
         acctLvLabel: res.error
           ? `Credenciales guardadas en Upstash (${res.error})`
-          : `Conectado en Upstash (${effectiveMode.toUpperCase()})`,
-        posMode: 'net_mode',
-        posModeLabel: 'Credenciales OKX guardadas en Upstash',
+          : `Error consultando OKX (${effectiveMode.toUpperCase()})`,
+        posMode: 'unknown',
+        posModeLabel: 'Desconocido',
         isSimpleMode: false,
-        connected: true,
+        connected: false,
         error: res.error,
         updatedAt: Date.now(),
       };
-      return credsConnectedFallback;
+      return credsErrorFallback;
     }
 
     const fallback: OkxAccountConfig = {

@@ -16,6 +16,7 @@ export class OkxWebSocketService extends EventEmitter {
   private connected = true;
   private lastMessageTs: number = Date.now();
   private disconnectedSinceTs: number | null = null;
+  private failedCandleTicks = 0;
   private shuttingDown = false;
   private simulatedDisconnectMode = false;
 
@@ -30,15 +31,50 @@ export class OkxWebSocketService extends EventEmitter {
     this.mode = mode;
     this.watchlist = watchlist.length > 0 ? watchlist : ['BTC-USDT-SWAP'];
     this.timeframe = timeframe;
-    this.connected = true;
-    this.disconnectedSinceTs = null;
-    this.lastMessageTs = Date.now();
   }
 
   public markHeartbeat(): void {
     this.connected = true;
     this.disconnectedSinceTs = null;
+    this.failedCandleTicks = 0;
     this.lastMessageTs = Date.now();
+  }
+
+  public markPollFailure(): void {
+    this.connected = false;
+    this.failedCandleTicks += 1;
+    if (!this.disconnectedSinceTs) {
+      this.disconnectedSinceTs = this.lastMessageTs || Date.now();
+    }
+  }
+
+  public hydrateConnectionState(params: {
+    failedCandleTicks?: number;
+    disconnectedSinceTs?: number | null;
+    lastMessageTs?: number | null;
+  }): void {
+    if (typeof params.failedCandleTicks === 'number' && !Number.isNaN(params.failedCandleTicks)) {
+      this.failedCandleTicks = Math.max(0, params.failedCandleTicks);
+    }
+    if (params.disconnectedSinceTs !== undefined) {
+      this.disconnectedSinceTs = params.disconnectedSinceTs;
+    }
+    if (params.lastMessageTs && !Number.isNaN(params.lastMessageTs)) {
+      this.lastMessageTs = params.lastMessageTs;
+    }
+    this.connected = this.failedCandleTicks === 0 && !this.disconnectedSinceTs;
+  }
+
+  public getConnectionState(): {
+    failedCandleTicks: number;
+    disconnectedSinceTs: number | null;
+    lastMessageTs: number;
+  } {
+    return {
+      failedCandleTicks: this.failedCandleTicks,
+      disconnectedSinceTs: this.disconnectedSinceTs,
+      lastMessageTs: this.lastMessageTs,
+    };
   }
 
   /**
@@ -57,7 +93,6 @@ export class OkxWebSocketService extends EventEmitter {
       try {
         const candles = await okxRest.getCandles(instId, tf, 5, false);
         if (candles.length > 0) {
-          this.markHeartbeat();
           // Prefer the most recent closed candle (or latest candle if none marked closed)
           const closedCandles = candles.filter((c) => c.confirm);
           const targetCandle =
@@ -70,6 +105,13 @@ export class OkxWebSocketService extends EventEmitter {
         // Ignore single pair transient fetch error
       }
     }
+
+    if (latestMap.size > 0) {
+      this.markHeartbeat();
+    } else if (pairs.length > 0) {
+      this.markPollFailure();
+    }
+
     return latestMap;
   }
 
@@ -77,13 +119,12 @@ export class OkxWebSocketService extends EventEmitter {
     this.mode = mode;
     this.watchlist = watchlist;
     this.timeframe = timeframe;
-    this.markHeartbeat();
   }
 
   public isConnected(): boolean {
     if (this.simulatedDisconnectMode) return false;
-    // In Serverless / Cron mode (1 to 5 minute intervals), consider stream healthy if updated within 10 minutes
-    return this.connected || Date.now() - this.lastMessageTs < 10 * 60 * 1000;
+    if (this.failedCandleTicks > 0 || this.disconnectedSinceTs !== null) return false;
+    return this.connected;
   }
 
   public getLastMessageTs(): number {
@@ -93,7 +134,9 @@ export class OkxWebSocketService extends EventEmitter {
   public getDisconnectedSeconds(): number {
     if (this.isConnected()) return 0;
     const since = this.disconnectedSinceTs || this.lastMessageTs;
-    return Math.floor((Date.now() - since) / 1000);
+    const elapsedSec = Math.max(0, Math.floor((Date.now() - since) / 1000));
+    // Each consecutive failed candle poll tick represents at least 35s of stream outage
+    return Math.max(elapsedSec, this.failedCandleTicks * 35);
   }
 
   private cleanupSocketOnly(): void {

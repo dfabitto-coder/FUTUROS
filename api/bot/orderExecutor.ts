@@ -12,18 +12,39 @@ export class OrderExecutor {
   private orderTimestamps: number[] = [];
 
   /**
-   * Generates a unique alphanumeric clOrdId (<= 32 chars required by OKX v5)
+   * Generates a deterministic alphanumeric clOrdId per closed candle (<= 32 chars required by OKX v5)
    */
   public generateClOrdId(instId: string, side: 'long' | 'short', candleTs: number): string {
     const cleanPair = instId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8);
     const sideChar = side === 'long' ? 'L' : 'S';
     const hash = crypto
       .createHash('md5')
-      .update(`${instId}-${side}-${candleTs}-${Date.now()}`)
+      .update(`${instId}-${side}-${candleTs}`)
       .digest('hex')
       .slice(0, 10)
       .toUpperCase();
     return `BOT${cleanPair}${sideChar}${hash}`.slice(0, 32);
+  }
+
+  public hydrateRiskCounters(params: {
+    consecutiveErrors?: number;
+    orderTimestamps?: number[];
+  }): void {
+    if (typeof params.consecutiveErrors === 'number' && !Number.isNaN(params.consecutiveErrors)) {
+      this.consecutiveErrors = Math.max(0, params.consecutiveErrors);
+    }
+    if (Array.isArray(params.orderTimestamps)) {
+      const oneHourAgo = Date.now() - 3600 * 1000;
+      this.orderTimestamps = params.orderTimestamps
+        .map(Number)
+        .filter((ts) => !Number.isNaN(ts) && ts >= oneHourAgo);
+    }
+  }
+
+  public getOrderTimestamps(): number[] {
+    const oneHourAgo = Date.now() - 3600 * 1000;
+    this.orderTimestamps = this.orderTimestamps.filter((ts) => ts >= oneHourAgo);
+    return [...this.orderTimestamps];
   }
 
   public async executeEntryOrder(params: {

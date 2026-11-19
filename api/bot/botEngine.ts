@@ -99,10 +99,25 @@ export class BotEngine {
       this.lastProcessedCandleTs = saved.lastProcessedCandleTs;
       this.activeInstId = saved.activeInstId || this.activeInstId;
       positionManager.setInitialPositions(saved.openPositions || []);
+      orderExecutor.hydrateRiskCounters({
+        consecutiveErrors: saved.consecutiveOrderErrors,
+        orderTimestamps: saved.orderTimestamps,
+      });
+      okxWs.hydrateConnectionState({
+        failedCandleTicks: saved.failedCandleTicks,
+        disconnectedSinceTs: saved.wsDisconnectedSinceTs,
+        lastMessageTs: saved.wsLastMessageTs,
+      });
 
-      // AUTONOMOUS AUTO-RESUME: If bot was RUNNING before restart or AUTO_START_ON_BOOT=true (unless KILLED),
-      // transition directly to RUNNING (never pause waiting for human intervention).
-      if (saved.state === 'RUNNING' || (autoStartOnBoot && saved.state !== 'KILLED')) {
+      // AUTONOMOUS AUTO-RESUME: If bot was RUNNING before restart or AUTO_START_ON_BOOT=true
+      // (unless KILLED, STOPPED, or PAUSED), transition directly to RUNNING.
+      if (
+        saved.state === 'RUNNING' ||
+        (autoStartOnBoot &&
+          saved.state !== 'KILLED' &&
+          saved.state !== 'STOPPED' &&
+          saved.state !== 'PAUSED')
+      ) {
         this.state = 'RUNNING';
         this.lastTransitionTs = Date.now();
         this.lastActivationTs = this.lastActivationTs || Date.now();
@@ -161,7 +176,7 @@ export class BotEngine {
   /**
    * Serverless Cron Tick Execution (`GET /api/cron/tick?token=TU_CRON_SECRET`):
    * Invoked every 1 or 5 minutes by an external Cron service (e.g. cron-job.org).
-   * 1. Rehydrates state & config from Upstash (auto-starts if autonomousMode is enabled).
+   * 1. Rehydrates state, config & Kill Switch counters from Upstash.
    * 2. Evaluates current closed candles across watchlist and manages open positions (SL/TP/Trailing).
    * 3. Executes order on OKX if a signal is triggered.
    * 4. Executes Kill Switches (`periodicRiskAndHealthCheck`).
@@ -176,7 +191,7 @@ export class BotEngine {
     evaluatedPairs: string[];
     timestamp: number;
   }> {
-    // 1. Rehydrate state, user preferences, and watchlist from Upstash Redis
+    // 1. Rehydrate state, user preferences, watchlist, and Kill Switch counters from Upstash Redis
     const user = await upstash.getUserById(this.activeUserId);
     if (user?.preferences) {
       this.config = { ...DEFAULT_STRATEGY_CONFIG, ...user.preferences };
@@ -200,19 +215,37 @@ export class BotEngine {
       this.lastProcessedCandleTs = saved.lastProcessedCandleTs || this.lastProcessedCandleTs;
       this.activeInstId = saved.activeInstId || this.activeInstId;
       positionManager.setInitialPositions(saved.openPositions || []);
+      orderExecutor.hydrateRiskCounters({
+        consecutiveErrors: saved.consecutiveOrderErrors,
+        orderTimestamps: saved.orderTimestamps,
+      });
+      okxWs.hydrateConnectionState({
+        failedCandleTicks: saved.failedCandleTicks,
+        disconnectedSinceTs: saved.wsDisconnectedSinceTs,
+        lastMessageTs: saved.wsLastMessageTs,
+      });
 
-      if (saved.state === 'RUNNING' || (autoStartOnBoot && saved.state !== 'KILLED' && saved.state !== 'STOPPED')) {
+      if (
+        saved.state === 'RUNNING' ||
+        (autoStartOnBoot &&
+          saved.state !== 'KILLED' &&
+          saved.state !== 'STOPPED' &&
+          saved.state !== 'PAUSED')
+      ) {
         this.state = 'RUNNING';
         this.lastActivationTs = this.lastActivationTs || Date.now();
       } else {
         this.state = saved.state;
       }
-    } else if (autoStartOnBoot && this.state !== 'KILLED') {
+    } else if (
+      autoStartOnBoot &&
+      this.state !== 'KILLED' &&
+      this.state !== 'STOPPED' &&
+      this.state !== 'PAUSED'
+    ) {
       this.state = 'RUNNING';
       this.lastActivationTs = this.lastActivationTs || Date.now();
     }
-
-    okxWs.markHeartbeat();
 
     // Reconcile open positions with OKX
     await this.reconcilePositionsWithOkx();

@@ -957,7 +957,7 @@ export class UpstashRedisService {
     return { botToken, chatId, events };
   }
 
-  // 5. estado_bot (hash: state, lastTransition, lastActivation, mode, openPositions, etc.)
+  // 5. estado_bot (hash: state, lastTransition, lastActivation, mode, openPositions, kill switch counters, etc.)
   public async saveBotState(data: {
     state: BotState;
     mode: TradingMode;
@@ -966,6 +966,11 @@ export class UpstashRedisService {
     killReason: string | null;
     cooldownUntil: number | null;
     consecutiveLosses: number;
+    consecutiveOrderErrors?: number;
+    orderTimestamps?: number[];
+    failedCandleTicks?: number;
+    wsDisconnectedSinceTs?: number | null;
+    wsLastMessageTs?: number | null;
     lastProcessedCandleTs: number | null;
     openPositions: Position[];
     activeInstId: string;
@@ -978,6 +983,11 @@ export class UpstashRedisService {
       killReason: data.killReason || '',
       cooldownUntil: data.cooldownUntil ? String(data.cooldownUntil) : '',
       consecutiveLosses: String(data.consecutiveLosses),
+      consecutiveOrderErrors: String(data.consecutiveOrderErrors ?? 0),
+      orderTimestamps: JSON.stringify(data.orderTimestamps || []),
+      failedCandleTicks: String(data.failedCandleTicks ?? 0),
+      wsDisconnectedSinceTs: data.wsDisconnectedSinceTs ? String(data.wsDisconnectedSinceTs) : '',
+      wsLastMessageTs: data.wsLastMessageTs ? String(data.wsLastMessageTs) : '',
       lastProcessedCandleTs: data.lastProcessedCandleTs ? String(data.lastProcessedCandleTs) : '',
       openPositions: JSON.stringify(data.openPositions),
       activeInstId: data.activeInstId,
@@ -993,6 +1003,11 @@ export class UpstashRedisService {
     killReason: string | null;
     cooldownUntil: number | null;
     consecutiveLosses: number;
+    consecutiveOrderErrors: number;
+    orderTimestamps: number[];
+    failedCandleTicks: number;
+    wsDisconnectedSinceTs: number | null;
+    wsLastMessageTs: number | null;
     lastProcessedCandleTs: number | null;
     openPositions: Position[];
     activeInstId: string;
@@ -1000,12 +1015,23 @@ export class UpstashRedisService {
     const hash = await this.hgetall('estado_bot');
     if (!hash || !hash.state) return null;
     let openPositions: Position[] = [];
+    let orderTimestamps: number[] = [];
     try {
       if (hash.openPositions) {
         openPositions = JSON.parse(hash.openPositions);
       }
     } catch {
       openPositions = [];
+    }
+    try {
+      if (hash.orderTimestamps) {
+        const parsed = JSON.parse(hash.orderTimestamps);
+        if (Array.isArray(parsed)) {
+          orderTimestamps = parsed.map(Number).filter((n) => !Number.isNaN(n));
+        }
+      }
+    } catch {
+      orderTimestamps = [];
     }
     return {
       state: (hash.state as BotState) || 'STOPPED',
@@ -1015,6 +1041,11 @@ export class UpstashRedisService {
       killReason: hash.killReason || null,
       cooldownUntil: hash.cooldownUntil ? Number(hash.cooldownUntil) : null,
       consecutiveLosses: Number(hash.consecutiveLosses || 0),
+      consecutiveOrderErrors: Number(hash.consecutiveOrderErrors || 0),
+      orderTimestamps,
+      failedCandleTicks: Number(hash.failedCandleTicks || 0),
+      wsDisconnectedSinceTs: hash.wsDisconnectedSinceTs ? Number(hash.wsDisconnectedSinceTs) : null,
+      wsLastMessageTs: hash.wsLastMessageTs ? Number(hash.wsLastMessageTs) : null,
       lastProcessedCandleTs: hash.lastProcessedCandleTs ? Number(hash.lastProcessedCandleTs) : null,
       openPositions,
       activeInstId: hash.activeInstId || 'BTC-USDT-SWAP',
