@@ -45,7 +45,10 @@ export class StrategyMetaController {
     }>;
     proposal: StrategyProposal;
   }> {
-    const targetCandles = getCandlesCountFor30Days(baseConfig.executionTimeframe);
+    const targetCandles = Math.min(
+      getCandlesCountFor30Days(baseConfig.executionTimeframe),
+      1500
+    );
     const { candles } = await loadOrDownloadHistoricalCandles(
       instId,
       baseConfig.executionTimeframe,
