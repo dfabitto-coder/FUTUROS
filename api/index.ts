@@ -21,6 +21,7 @@ import { auditRouter } from './routes/audit.js';
 import { healthRouter } from './routes/health.js';
 import { credentialsRouter } from './routes/credentials.js';
 import { cronRouter } from './routes/cron.js';
+import { watchlistRouter } from './routes/watchlist.js';
 
 let serverlessInitPromise: Promise<void> | null = null;
 
@@ -82,6 +83,7 @@ export function createApiApp(): express.Express {
       (req.url.startsWith('/auth') ||
         req.url.startsWith('/credentials') ||
         req.url.startsWith('/bot') ||
+        req.url.startsWith('/watchlist') ||
         req.url.startsWith('/balance') ||
         req.url.startsWith('/orders') ||
         req.url.startsWith('/logs') ||
@@ -108,6 +110,7 @@ export function createApiApp(): express.Express {
   app.use('/api/auth', authRouter);
   app.use('/api/credentials', credentialsRouter);
   app.use('/api/bot', botRouter);
+  app.use('/api/watchlist', watchlistRouter);
   app.use('/api/balance', balanceRouter);
   app.use('/api/orders', ordersRouter);
   app.use('/api/logs', logsRouter);

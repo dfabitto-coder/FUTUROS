@@ -1274,13 +1274,24 @@ export class BotEngine {
     };
   }
 
+  public async getWatchlist(
+    userId?: string
+  ): Promise<{ watchlist: string[]; activeInstId: string }> {
+    const uid = userId || this.activeUserId;
+    this.watchlist = await upstash.getWatchlist(uid);
+    if (this.watchlist.length > 0 && !this.watchlist.includes(this.activeInstId)) {
+      this.activeInstId = this.watchlist[0];
+    }
+    return { watchlist: this.watchlist, activeInstId: this.activeInstId };
+  }
+
   public async updateWatchlist(
     userId: string,
     userEmail: string,
     instIds: string[],
     activeInstId?: string
   ): Promise<{ watchlist: string[]; activeInstId: string }> {
-    this.watchlist = await upstash.setWatchlist(userId, instIds);
+    this.watchlist = await upstash.saveWatchlist(userId, instIds);
     if (activeInstId && this.watchlist.includes(activeInstId)) {
       this.activeInstId = activeInstId;
     } else if (!this.watchlist.includes(this.activeInstId)) {
@@ -1388,11 +1399,15 @@ export class BotEngine {
       this.activeUserEmail = userEmail;
     }
 
-    // Rehydrate saved bot state & user preferences from Upstash so Vercel Serverless instances stay in sync
-    const [savedState, savedUser] = await Promise.all([
+    // Rehydrate saved bot state, user preferences, and watchlist from Upstash so Vercel Serverless instances stay in sync
+    const [savedState, savedUser, savedWatchlist] = await Promise.all([
       upstash.getBotState(),
       upstash.getUserById(this.activeUserId),
+      upstash.getWatchlist(this.activeUserId),
     ]);
+    if (savedWatchlist && savedWatchlist.length > 0) {
+      this.watchlist = savedWatchlist;
+    }
     if (savedState) {
       this.mode = savedState.mode || this.mode || 'demo';
       this.state = savedState.state || this.state;
@@ -1403,6 +1418,9 @@ export class BotEngine {
       if (savedState.openPositions && positionManager.getOpenPositions().length === 0) {
         positionManager.setInitialPositions(savedState.openPositions);
       }
+    }
+    if (this.watchlist.length > 0 && !this.watchlist.includes(this.activeInstId)) {
+      this.activeInstId = this.watchlist[0];
     }
     if (savedUser?.preferences) {
       this.config = { ...DEFAULT_STRATEGY_CONFIG, ...savedUser.preferences };

@@ -185,10 +185,35 @@ export const botApi = {
       method: 'PUT',
       body: JSON.stringify(partial),
     }),
-  updateWatchlist: (watchlist: string[], activeInstId?: string) =>
-    apiRequest<{ ok: boolean; watchlist: string[]; activeInstId: string }>('/api/bot/watchlist', {
+  getWatchlist: () =>
+    apiRequest<{
+      ok: boolean;
+      instIds: string[];
+      watchlist: string[];
+      activeInstId: string;
+      vaultToken?: string;
+    }>('/api/watchlist'),
+  saveWatchlist: (instIds: string[], activeInstId?: string) =>
+    apiRequest<{
+      ok: boolean;
+      instIds: string[];
+      watchlist: string[];
+      activeInstId: string;
+      vaultToken?: string;
+    }>('/api/watchlist', {
       method: 'PUT',
-      body: JSON.stringify({ watchlist, activeInstId }),
+      body: JSON.stringify({ instIds, watchlist: instIds, activeInstId }),
+    }),
+  updateWatchlist: (instIds: string[], activeInstId?: string) =>
+    apiRequest<{
+      ok: boolean;
+      instIds: string[];
+      watchlist: string[];
+      activeInstId: string;
+      vaultToken?: string;
+    }>('/api/watchlist', {
+      method: 'PUT',
+      body: JSON.stringify({ instIds, watchlist: instIds, activeInstId }),
     }),
   setActivePair: (instId: string) =>
     apiRequest<{ ok: boolean; activeInstId: string }>('/api/bot/active-pair', {

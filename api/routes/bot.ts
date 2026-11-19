@@ -92,18 +92,53 @@ botRouter.put('/config', controlLimiter, async (req: AuthenticatedRequest, res: 
   res.status(result.ok ? 200 : 400).json(result);
 });
 
+botRouter.get('/watchlist', async (req: AuthenticatedRequest, res: Response) => {
+  const result = await botEngine.getWatchlist(req.user!.userId);
+  const vaultToken = upstash.exportEncryptedServerVault(req.user!.userId);
+  res.json({
+    ok: true,
+    instIds: result.watchlist,
+    watchlist: result.watchlist,
+    activeInstId: result.activeInstId,
+    vaultToken,
+  });
+});
+
 botRouter.put('/watchlist', controlLimiter, async (req: AuthenticatedRequest, res: Response) => {
-  const { watchlist, activeInstId } = req.body as {
-    watchlist: string[];
+  const { instIds, watchlist, activeInstId } = req.body as {
+    instIds?: string[];
+    watchlist?: string[];
     activeInstId?: string;
   };
+  const candidate = Array.isArray(instIds)
+    ? instIds
+    : Array.isArray(watchlist)
+    ? watchlist
+    : [];
   const result = await botEngine.updateWatchlist(
     req.user!.userId,
     req.user!.email,
-    watchlist || [],
+    candidate,
     activeInstId
   );
-  res.json({ ok: true, ...result });
+  const vaultToken = upstash.exportEncryptedServerVault(req.user!.userId);
+  if (vaultToken) {
+    const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+    res.cookie('bot_okx_vault', vaultToken, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: isProd,
+      maxAge: 30 * 24 * 3600 * 1000,
+      path: '/',
+    });
+  }
+  res.json({
+    ok: true,
+    instIds: result.watchlist,
+    watchlist: result.watchlist,
+    activeInstId: result.activeInstId,
+    vaultToken,
+  });
 });
 
 botRouter.post('/active-pair', async (req: AuthenticatedRequest, res: Response) => {

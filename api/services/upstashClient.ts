@@ -13,7 +13,7 @@ import {
   TelegramEventPreferences,
   TradingMode,
 } from '../types/index.js';
-import { DEFAULT_STRATEGY_CONFIG, DEFAULT_WATCHLIST } from '../config/strategy.config.js';
+import { DEFAULT_STRATEGY_CONFIG, DEFAULT_WATCHLIST, SECTOR_MAP } from '../config/strategy.config.js';
 import {
   decryptSecret,
   encryptSecret,
@@ -28,6 +28,7 @@ interface StoredValue {
   value: unknown;
   expiresAt?: number;
   fetchedAt?: number;
+  updatedAt?: number;
 }
 
 export const VAULT_COOKIE_NAME = 'bot_okx_vault';
@@ -197,6 +198,22 @@ export class UpstashRedisService {
       getHashMemory('usuarios:usr_admin_default');
     const botState = getHashMemory('estado_bot');
 
+    const getListMemory = (k: string): { items: string[]; updatedAt: number } | null => {
+      const entry = this.checkExpiry(k);
+      if (entry && entry.type === 'list' && Array.isArray(entry.value) && entry.value.length > 0) {
+        return {
+          items: entry.value as string[],
+          updatedAt: entry.updatedAt || entry.fetchedAt || Date.now(),
+        };
+      }
+      return null;
+    };
+
+    const watchlistEntry =
+      getListMemory(`watchlist:${userId}`) ||
+      getListMemory('watchlist:global') ||
+      getListMemory('watchlist:usr_admin_default');
+
     const vaultObj = {
       v: 1,
       ts: Date.now(),
@@ -207,6 +224,8 @@ export class UpstashRedisService {
       cronSecret,
       userPrefs,
       botState,
+      watchlist: watchlistEntry?.items || null,
+      watchlistUpdatedAt: watchlistEntry?.updatedAt || 0,
     };
 
     const encrypted = encryptSecret(JSON.stringify(vaultObj));
@@ -226,6 +245,7 @@ export class UpstashRedisService {
 
       const parsed = JSON.parse(plaintext) as {
         v?: number;
+        ts?: number;
         userId?: string;
         demo?: Record<string, string> | null;
         live?: Record<string, string> | null;
@@ -233,6 +253,8 @@ export class UpstashRedisService {
         cronSecret?: Record<string, string> | null;
         userPrefs?: Record<string, string> | null;
         botState?: Record<string, string> | null;
+        watchlist?: string[] | null;
+        watchlistUpdatedAt?: number;
       };
 
       const now = Date.now();
@@ -254,6 +276,24 @@ export class UpstashRedisService {
           type: 'hash',
           value: { ...incoming },
           fetchedAt: now,
+        });
+        this.negativeCache.delete(key);
+      };
+
+      const setListIfNewer = (key: string, incoming?: string[] | null, incomingTs = 0) => {
+        if (!Array.isArray(incoming) || incoming.length === 0) return;
+        const existing = this.checkExpiry(key);
+        if (existing && existing.type === 'list' && Array.isArray(existing.value) && existing.value.length > 0) {
+          const curTs = Number(existing.updatedAt || 0);
+          if (curTs > incomingTs && incomingTs > 0) {
+            return;
+          }
+        }
+        this.memoryStore.set(key, {
+          type: 'list',
+          value: [...incoming],
+          fetchedAt: now,
+          updatedAt: incomingTs || now,
         });
         this.negativeCache.delete(key);
       };
@@ -283,6 +323,12 @@ export class UpstashRedisService {
       }
       if (parsed.botState?.state) {
         setHashIfNewer('estado_bot', parsed.botState);
+      }
+      if (Array.isArray(parsed.watchlist) && parsed.watchlist.length > 0) {
+        const wlTs = parsed.watchlistUpdatedAt || parsed.ts || now;
+        setListIfNewer(`watchlist:${uid}`, parsed.watchlist, wlTs);
+        setListIfNewer('watchlist:global', parsed.watchlist, wlTs);
+        setListIfNewer('watchlist:usr_admin_default', parsed.watchlist, wlTs);
       }
       this.scheduleSnapshotSave();
     } catch {
@@ -600,7 +646,13 @@ export class UpstashRedisService {
   ): Promise<void> {
     const now = Date.now();
     const expiresAt = ttlSeconds ? now + ttlSeconds * 1000 : undefined;
-    this.memoryStore.set(key, { type: 'list', value: [...items], expiresAt, fetchedAt: now });
+    this.memoryStore.set(key, {
+      type: 'list',
+      value: [...items],
+      expiresAt,
+      fetchedAt: now,
+      updatedAt: now,
+    });
     this.negativeCache.delete(key);
     this.scheduleSnapshotSave();
     if (!skipRemote && this.isRemoteConfigured() && !isLocalOnlyKey(key)) {
@@ -1099,25 +1151,62 @@ export class UpstashRedisService {
 
   // 6. watchlist:<userId> (lista de instIds)
   public async getWatchlist(userId: string): Promise<string[]> {
+    const validPairsSet = new Set(Object.keys(SECTOR_MAP));
+    const filterValid = (items: string[]): string[] =>
+      Array.from(
+        new Set(
+          items
+            .map((s) => String(s || '').trim().toUpperCase())
+            .filter((s) => validPairsSet.has(s) || /^[A-Z0-9]+-USDT-SWAP$/.test(s))
+        )
+      );
+
+    const userList = await this.lrange(`watchlist:${userId}`, 0, -1);
+    const cleanedUser = filterValid(userList || []);
+    if (cleanedUser.length > 0) {
+      return cleanedUser;
+    }
+
     const globalList = await this.lrange('watchlist:global', 0, -1);
-    if (globalList && globalList.length > 0) {
-      return globalList;
+    const cleanedGlobal = filterValid(globalList || []);
+    if (cleanedGlobal.length > 0) {
+      return cleanedGlobal;
     }
-    const list = await this.lrange(`watchlist:${userId}`, 0, -1);
-    if (!list || list.length === 0) {
-      await this.replaceList('watchlist:global', DEFAULT_WATCHLIST, undefined, true);
-      return [...DEFAULT_WATCHLIST];
+
+    if (userId !== 'usr_admin_default') {
+      const adminList = await this.lrange('watchlist:usr_admin_default', 0, -1);
+      const cleanedAdmin = filterValid(adminList || []);
+      if (cleanedAdmin.length > 0) {
+        return cleanedAdmin;
+      }
     }
-    return list;
+
+    return [...DEFAULT_WATCHLIST];
+  }
+
+  public async saveWatchlist(userId: string, instIds: string[]): Promise<string[]> {
+    const validPairsSet = new Set(Object.keys(SECTOR_MAP));
+    const cleaned = Array.from(
+      new Set(
+        (Array.isArray(instIds) ? instIds : [])
+          .map((s) => String(s || '').trim().toUpperCase())
+          .filter((s) => validPairsSet.has(s) || /^[A-Z0-9]+-USDT-SWAP$/.test(s))
+      )
+    );
+    const finalWatchlist = cleaned.length > 0 ? cleaned : [...DEFAULT_WATCHLIST];
+    const ttl30Days = 86400 * 30;
+
+    await this.replaceList(`watchlist:${userId}`, finalWatchlist, ttl30Days, false);
+    await this.replaceList('watchlist:global', finalWatchlist, ttl30Days, false);
+    if (userId !== 'usr_admin_default') {
+      await this.replaceList('watchlist:usr_admin_default', finalWatchlist, ttl30Days, true);
+    }
+    this.flushSnapshotSync();
+    return finalWatchlist;
   }
 
   public async setWatchlist(userId: string, instIds: string[]): Promise<string[]> {
-    const cleaned = Array.from(new Set(instIds.map((s) => s.trim().toUpperCase()).filter(Boolean)));
-    const finalWatchlist = cleaned.length > 0 ? cleaned : DEFAULT_WATCHLIST;
-    await this.replaceList('watchlist:global', finalWatchlist);
-    await this.replaceList(`watchlist:${userId}`, finalWatchlist, undefined, true);
-    this.flushSnapshotSync();
-    return finalWatchlist;
+    return this.saveWatchlist(userId, instIds);
   }
 
   // 7. propuestas:<userId> (lista de propuestas de parámetros/estrategia)

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   KeyRound,
   ShieldAlert,
@@ -7,10 +7,6 @@ import {
   Sliders,
   AlertTriangle,
   RefreshCw,
-  Clock,
-  Copy,
-  Check,
-  Play,
 } from 'lucide-react';
 import {
   FullBotSnapshot,
@@ -55,9 +51,6 @@ export const SettingsPage: React.FC<Props> = ({
   const [apiKey, setApiKey] = useState('');
   const [secretKey, setSecretKey] = useState('');
   const [passphrase, setPassphrase] = useState('');
-  const [cronSecretInput, setCronSecretInput] = useState('');
-  const [copiedCronUrl, setCopiedCronUrl] = useState(false);
-  const [testingCron, setTestingCron] = useState(false);
   const [credStatus, setCredStatus] = useState<{
     demoConfigured: boolean;
     demoMaskedKey: string;
@@ -76,7 +69,9 @@ export const SettingsPage: React.FC<Props> = ({
   );
   const [checkingAccount, setCheckingAccount] = useState(false);
 
-  const [watchlist, setWatchlist] = useState<string[]>(status.watchlist);
+  const [selectedPairs, setSelectedPairs] = useState<string[]>(status.watchlist);
+  const [savingWatchlist, setSavingWatchlist] = useState(false);
+  const watchlistDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [riskForm, setRiskForm] = useState<StrategyConfig>(config);
   const [healthInfo, setHealthInfo] = useState<{
     status: string;
@@ -125,6 +120,32 @@ export const SettingsPage: React.FC<Props> = ({
     })();
     void botApi.getHealthDetailed().then(setHealthInfo).catch(() => {});
   }, [status.mode]);
+
+  useEffect(() => {
+    let mounted = true;
+    void (async () => {
+      try {
+        const res = await botApi.getWatchlist();
+        if (!mounted) return;
+        const saved = Array.isArray(res.instIds) && res.instIds.length > 0
+          ? res.instIds
+          : Array.isArray(res.watchlist) && res.watchlist.length > 0
+          ? res.watchlist
+          : [];
+        if (saved.length > 0) {
+          setSelectedPairs(saved);
+        }
+      } catch {
+        // Fallback to status.watchlist if offline
+      }
+    })();
+    return () => {
+      mounted = false;
+      if (watchlistDebounceRef.current) {
+        clearTimeout(watchlistDebounceRef.current);
+      }
+    };
+  }, []);
 
   const handleRefreshAccountConfig = async () => {
     setCheckingAccount(true);
@@ -186,51 +207,6 @@ export const SettingsPage: React.FC<Props> = ({
     }
   };
 
-  const handleSaveCronSecret = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!cronSecretInput.trim()) return;
-    setFeedback(null);
-    try {
-      const res = await botApi.saveCredentials({
-        cronSecret: cronSecretInput.trim(),
-      });
-      setFeedback(res.message);
-      setCronSecretInput('');
-      const updated = await botApi.getCredentialsStatus();
-      setCredStatus(updated);
-    } catch (err) {
-      setFeedback(`Error guardando CRON_SECRET: ${(err as Error).message}`);
-    }
-  };
-
-  const handleTestCronEndpoint = async () => {
-    const tokenToTest = cronSecretInput.trim();
-    if (!tokenToTest) {
-      setFeedback(
-        'Introduce tu token CRON_SECRET en el campo de abajo para probar una llamada directa a GET /api/cron/tick?token=...'
-      );
-      return;
-    }
-    setTestingCron(true);
-    setFeedback(null);
-    try {
-      if (!credStatus?.cronSecretConfigured) {
-        await botApi.saveCredentials({ cronSecret: tokenToTest });
-      }
-      const res = await botApi.triggerCronTick(tokenToTest);
-      setFeedback(
-        `Cron Tick ejecutado ({ status: "${res.status}", action: "${res.action}" }) · ${res.details || ''}`
-      );
-      const updated = await botApi.getCredentialsStatus();
-      setCredStatus(updated);
-      await onRefresh();
-    } catch (err) {
-      setFeedback(`Error en Cron Tick: ${(err as Error).message}`);
-    } finally {
-      setTestingCron(false);
-    }
-  };
-
   const handleSaveRiskLimits = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
@@ -243,27 +219,55 @@ export const SettingsPage: React.FC<Props> = ({
     }
   };
 
-  const togglePairInWatchlist = async (instId: string) => {
-    const exists = watchlist.includes(instId);
+  const persistWatchlistSelection = async (pairsToSave: string[]) => {
+    setSavingWatchlist(true);
+    try {
+      const res = await botApi.saveWatchlist(pairsToSave);
+      const saved = Array.isArray(res.instIds) && res.instIds.length > 0 ? res.instIds : res.watchlist;
+      setSelectedPairs(saved);
+      setFeedback(`Watchlist multi-par guardada en Upstash (${saved.length} pares activos).`);
+      await onRefresh();
+    } catch (err) {
+      setFeedback(`Error guardando Watchlist: ${(err as Error).message}`);
+    } finally {
+      setSavingWatchlist(false);
+    }
+  };
+
+  const togglePairInWatchlist = (instId: string) => {
+    const exists = selectedPairs.includes(instId);
     const next = exists
-      ? watchlist.filter((item) => item !== instId)
-      : [...watchlist, instId];
-    if (next.length === 0) return;
-    setWatchlist(next);
-    const res = await botApi.updateWatchlist(next);
-    setWatchlist(res.watchlist);
-    setFeedback(`Watchlist multi-par actualizada (${res.watchlist.length} pares activos).`);
-    await onRefresh();
+      ? selectedPairs.filter((item) => item !== instId)
+      : [...selectedPairs, instId];
+    if (next.length === 0) {
+      setFeedback('La Watchlist debe mantener al menos 1 par perpetuo activo.');
+      return;
+    }
+    setSelectedPairs(next);
+
+    if (watchlistDebounceRef.current) {
+      clearTimeout(watchlistDebounceRef.current);
+    }
+    watchlistDebounceRef.current = setTimeout(() => {
+      watchlistDebounceRef.current = null;
+      void persistWatchlistSelection(next);
+    }, 500);
+  };
+
+  const handleSaveWatchlist = async () => {
+    if (watchlistDebounceRef.current) {
+      clearTimeout(watchlistDebounceRef.current);
+      watchlistDebounceRef.current = null;
+    }
+    if (selectedPairs.length === 0) {
+      setFeedback('Selecciona al menos 1 par perpetuo antes de guardar.');
+      return;
+    }
+    setFeedback(null);
+    await persistWatchlistSelection(selectedPairs);
   };
 
   const currentTdMode: MarginMode = riskForm.tdMode === 'isolated' ? 'isolated' : 'cross';
-  const appOrigin =
-    typeof window !== 'undefined' && window.location?.origin
-      ? window.location.origin
-      : 'https://tu-dominio.vercel.app';
-  const cronTickUrlExample = `${appOrigin}/api/cron/tick?token=${
-    cronSecretInput.trim() || 'TU_CRON_SECRET'
-  }`;
 
   return (
     <div className="space-y-6 min-w-0">
@@ -735,141 +739,53 @@ export const SettingsPage: React.FC<Props> = ({
           </button>
         </form>
 
-        <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 space-y-4">
-          <div className="border-b border-slate-800 pb-3">
-            <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
-              <Globe className="h-4 w-4 text-emerald-400" />
-              Watchlist Multi-Par
-            </h3>
-            <p className="text-xs text-slate-400">
-              Selecciona los instrumentos perpetuos que el motor evaluará automáticamente en cada tick.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs font-mono">
-            {AVAILABLE_PAIRS.map((item) => {
-              const active = watchlist.includes(item.instId);
-              return (
-                <button
-                  key={item.instId}
-                  type="button"
-                  onClick={() => togglePairInWatchlist(item.instId)}
-                  className={`p-2.5 rounded border text-left transition-colors flex items-center justify-between ${
-                    active
-                      ? 'border-emerald-500/60 bg-emerald-950/20 text-slate-100'
-                      : 'border-slate-800 bg-[#0B0F17] text-slate-400 hover:border-slate-700'
-                  }`}
-                >
-                  <span className="truncate">{item.instId.replace('-USDT-SWAP', '')}</span>
-                  <span className="text-[11px] text-slate-400">{item.sector}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      {/* 4B. Adaptación para Cron Jobs Externos (Serverless / Vercel / cron-job.org) */}
-      <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-100 flex flex-wrap items-center gap-2">
-              <Clock className="h-4 w-4 text-sky-400" />
-              <span>Cron Job Externo Serverless (<code className="font-mono text-xs">GET /api/cron/tick?token=TU_CRON_SECRET</code>)</span>
-              <span
-                className={`px-2 py-0.5 text-[11px] font-mono rounded border ${
-                  credStatus?.cronSecretConfigured
-                    ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-300'
-                    : 'border-amber-500/40 bg-amber-950/30 text-amber-300'
-                }`}
-              >
-                {credStatus?.cronSecretConfigured
-                  ? `✅ CRON_SECRET Configurado (${credStatus.cronSecretMasked})`
-                  : '⚠️ Configura tu CRON_SECRET'}
+        <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 space-y-4 flex flex-col justify-between">
+          <div className="space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                  <Globe className="h-4 w-4 text-emerald-400" />
+                  Watchlist Multi-Par
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Selecciona los instrumentos perpetuos que el motor evaluará automáticamente en cada tick.
+                </p>
+              </div>
+              <span className="px-2 py-0.5 text-[11px] font-mono rounded border border-emerald-500/40 bg-emerald-950/30 text-emerald-300">
+                {selectedPairs.length} activos
               </span>
-            </h3>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Compatible con Vercel Serverless y Render Free (sin bucles infinitos <code className="font-mono">setInterval</code>). Configura cron-job.org cada 1 o 5 minutos hacia este endpoint.
-            </p>
-          </div>
-        </div>
-
-        <form onSubmit={handleSaveCronSecret} className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-end text-xs">
-          <div className="lg:col-span-2">
-            <label className="block text-slate-300 font-medium mb-1">
-              Token Secreto (<code className="font-mono">CRON_SECRET</code>)
-            </label>
-            <input
-              type="password"
-              value={cronSecretInput}
-              onChange={(e) => setCronSecretInput(e.target.value)}
-              placeholder="Define o pega tu CRON_SECRET (ej. mi_token_secreto_cron_2026)"
-              className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
-            />
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="submit"
-              className="flex-1 py-2 px-3 rounded bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition-colors whitespace-nowrap"
-            >
-              Guardar CRON_SECRET
-            </button>
-            <button
-              type="button"
-              disabled={testingCron}
-              onClick={handleTestCronEndpoint}
-              className="py-2 px-3 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-100 transition-colors flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <Play className="h-3.5 w-3.5 text-sky-400" />
-              {testingCron ? 'Ejecutando...' : 'Probar Tick'}
-            </button>
-          </div>
-        </form>
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
-          <div className="p-3.5 rounded border border-slate-800 bg-[#0B0F17] space-y-2">
-            <div className="text-slate-300 font-semibold">
-              URL para tu servicio de Cron Job externo (ej. cron-job.org cada 1 o 5 min):
             </div>
-            <div className="flex items-center justify-between gap-2 p-2 rounded bg-[#111827] border border-slate-800 font-mono text-[11px] text-sky-300 break-all">
-              <span>{cronTickUrlExample}</span>
-              <button
-                type="button"
-                onClick={() => {
-                  void navigator.clipboard?.writeText(cronTickUrlExample);
-                  setCopiedCronUrl(true);
-                  setTimeout(() => setCopiedCronUrl(false), 2000);
-                }}
-                className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 shrink-0 flex items-center gap-1"
-              >
-                {copiedCronUrl ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-                <span>{copiedCronUrl ? 'Copiado' : 'Copiar'}</span>
-              </button>
-            </div>
-            <div className="text-[11px] text-slate-400">
-              Respuesta inmediata JSON: <code className="font-mono">{`{ "status": "ok", "action": "hold" | "traded" }`}</code>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs font-mono">
+              {AVAILABLE_PAIRS.map((item) => {
+                const active = selectedPairs.includes(item.instId);
+                return (
+                  <button
+                    key={item.instId}
+                    type="button"
+                    onClick={() => togglePairInWatchlist(item.instId)}
+                    className={`p-2.5 rounded border text-left transition-colors flex items-center justify-between ${
+                      active
+                        ? 'border-emerald-500/60 bg-emerald-950/20 text-slate-100'
+                        : 'border-slate-800 bg-[#0B0F17] text-slate-400 hover:border-slate-700'
+                    }`}
+                  >
+                    <span className="truncate">{item.instId.replace('-USDT-SWAP', '')}</span>
+                    <span className="text-[11px] text-slate-400">{item.sector}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          <div className="p-3.5 rounded border border-slate-800 bg-[#0B0F17] space-y-1.5">
-            <div className="text-slate-300 font-semibold">
-              Variables de Entorno requeridas en Vercel / Render:
-            </div>
-            <ul className="font-mono text-[11px] text-slate-300 space-y-1">
-              <li>
-                <span className="text-emerald-400">UPSTASH_REDIS_REST_URL</span> = URL HTTPS de tu base Upstash Redis
-              </li>
-              <li>
-                <span className="text-emerald-400">UPSTASH_REDIS_REST_TOKEN</span> = Token REST de tu base Upstash Redis
-              </li>
-              <li>
-                <span className="text-sky-400">CRON_SECRET</span> = El mismo token secreto configurado en tu Cron Job
-              </li>
-              <li>
-                <span className="text-amber-400">ENCRYPTION_MASTER_KEY</span> = Clave hexadecimal de 64 caracteres (AES-256-GCM)
-              </li>
-            </ul>
-          </div>
+          <button
+            type="button"
+            disabled={savingWatchlist}
+            onClick={handleSaveWatchlist}
+            className="w-full py-2 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white transition-colors"
+          >
+            {savingWatchlist ? 'Guardando Watchlist...' : 'Guardar Watchlist'}
+          </button>
         </div>
       </div>
 
