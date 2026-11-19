@@ -92,18 +92,15 @@ export async function runGridSearch(params: {
     }
   }
 
-  // Load or download 30 days of historical candles from OKX
-  const targetCandles =
-    params.candlesCount && params.candlesCount > 100
-      ? params.candlesCount
-      : getCandlesCountFor30Days(targetTimeframe);
+  // Enforce an absolute max of 1,500 historical candles so 16 combinations complete in < 5 seconds on Vercel
+  const safeCandlesCount = Math.min(params.candlesCount || 1500, 1500);
   const { candles } = await loadOrDownloadHistoricalCandles(
     instId,
     targetTimeframe,
-    targetCandles
+    safeCandlesCount
   );
   if (shouldAbort?.()) {
-    throw new Error('Tiempo máximo de ejecución excedido (5 minutos).');
+    throw new Error('Tiempo máximo de ejecución excedido.');
   }
 
   const regime = detectMarketRegime(candles).regime;
@@ -112,7 +109,7 @@ export async function runGridSearch(params: {
 
   for (let idx = 0; idx < total; idx++) {
     if (shouldAbort?.()) {
-      throw new Error('Tiempo máximo de ejecución excedido (5 minutos).');
+      throw new Error('Tiempo máximo de ejecución excedido.');
     }
     const combo = combinations[idx];
     const testConfig: StrategyConfig = {
@@ -151,9 +148,9 @@ export async function runGridSearch(params: {
       qualified,
     });
 
-    // Update progress in Upstash after every combination (1..16) and yield event loop
-    await onProgress?.(idx + 1, total);
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (onProgress) {
+      await onProgress(idx + 1, total);
+    }
   }
 
   const qualifiedList = results

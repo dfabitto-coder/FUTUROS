@@ -383,22 +383,13 @@ export const botApi = {
     minTradesRequired?: number;
   }) =>
     apiRequest<{
-      ok?: boolean;
-      status: 'started';
-      jobId: string;
+      ok: boolean;
+      result: unknown;
+      proposals?: StrategyProposal[];
     }>('/api/proposals/grid-search', {
       method: 'POST',
       body: JSON.stringify(params),
     }),
-  getGridSearchJobStatus: (jobId: string) =>
-    apiRequest<{
-      status: 'running' | 'completed' | 'failed';
-      progress: number;
-      total: number;
-      result: unknown | null;
-      error?: string;
-      proposals?: StrategyProposal[];
-    }>(`/api/proposals/grid-search/${encodeURIComponent(jobId)}`),
   startWalkForwardJob: (instId: string, inSampleRatio = 0.7) =>
     apiRequest<{
       ok: boolean;

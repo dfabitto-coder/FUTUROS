@@ -86,9 +86,7 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
   const { status, config } = snapshot;
   const [selectedPair, setSelectedPair] = useState(status.activeInstId || 'BTC-USDT-SWAP');
   const [timeframe, setTimeframe] = useState<string>(config.executionTimeframe);
-  const [candlesCount, setCandlesCount] = useState(
-    getDefaultCandlesFor30Days(config.executionTimeframe)
-  );
+  const [candlesCount, setCandlesCount] = useState(1500);
   const [selectedRiskProfile, setSelectedRiskProfile] = useState<RiskProfile>(
     resolveActiveRiskProfile(config)
   );
@@ -100,13 +98,10 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
   const [isErrorFeedback, setIsErrorFeedback] = useState(false);
   const [proposals, setProposals] = useState<StrategyProposal[]>([]);
 
-  // Background Job Polling State
-  const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  // Walk-Forward Polling State
   const [jobProgress, setJobProgress] = useState<number>(0);
-  const [jobTotal, setJobTotal] = useState<number>(16);
   const [jobStage, setJobStage] = useState<string>('');
   const pollTimerRef = useRef<number | null>(null);
-  const gridPollIntervalRef = useRef<number | null>(null);
 
   const [btResult, setBtResult] = useState<{
     instId: string;
@@ -182,10 +177,6 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
       window.clearTimeout(pollTimerRef.current);
       pollTimerRef.current = null;
     }
-    if (gridPollIntervalRef.current !== null) {
-      window.clearInterval(gridPollIntervalRef.current);
-      gridPollIntervalRef.current = null;
-    }
   }, []);
 
   useEffect(() => {
@@ -208,7 +199,7 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
   }, [loadProposals]);
 
   const pollBackgroundJob = useCallback(
-    (jobId: string, expectedType: 'grid-search' | 'walk-forward', consecutiveNetworkErrors = 0) => {
+    (jobId: string, expectedType: 'walk-forward', consecutiveNetworkErrors = 0) => {
       stopPolling();
       pollTimerRef.current = window.setTimeout(async () => {
         try {
@@ -222,20 +213,11 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
           if (job.status === 'completed') {
             stopPolling();
             setRunningMode(null);
-            setActiveJobId(null);
             setIsErrorFeedback(false);
 
             const payload = (job?.report ?? job?.result) as unknown;
 
-            if (expectedType === 'grid-search' && payload && typeof payload === 'object') {
-              const report = payload as GridSearchReportPayload;
-              setOptReport(report);
-              const totalTested = report?.totalCombinationsTested ?? 0;
-              const qualified = report?.qualifiedCount ?? 0;
-              setFeedback(
-                `Grid Search finalizado: ${totalTested} combinaciones (máx 500), ${qualified} calificadas con >= ${minTrades} trades.`
-              );
-            } else if (expectedType === 'walk-forward' && payload && typeof payload === 'object') {
+            if (expectedType === 'walk-forward' && payload && typeof payload === 'object') {
               const report = payload as WalkForwardReportPayload;
               setWfReport(report);
               const eff = report?.efficiencyRatioPercent ?? 0;
@@ -258,7 +240,6 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
           if (job.status === 'failed') {
             stopPolling();
             setRunningMode(null);
-            setActiveJobId(null);
             setIsErrorFeedback(true);
             setFeedback(`Error en trabajo: ${job.error || 'El cálculo falló o expiró por timeout.'}`);
             return;
@@ -269,9 +250,8 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
         } catch (err) {
           const nextErrCount = consecutiveNetworkErrors + 1;
           if (nextErrCount <= 4) {
-            // Transient network hiccup or Render cold start — keep polling every 4 seconds
             setJobStage(
-              'Reconectando con el servidor para consultar progreso (puede tardar unos segundos si Render estaba despertando)...'
+              'Reconectando con el servidor para consultar progreso...'
             );
             pollBackgroundJob(jobId, expectedType, nextErrCount);
             return;
@@ -279,13 +259,12 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
 
           stopPolling();
           setRunningMode(null);
-          setActiveJobId(null);
           setIsErrorFeedback(true);
           setFeedback(formatLabError(err));
         }
       }, 3000);
     },
-    [loadProposals, minTrades, stopPolling]
+    [loadProposals, stopPolling]
   );
 
   const handleRunBacktest = async () => {
@@ -355,88 +334,10 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
     }
   };
 
-  const startGridSearchPolling = useCallback(
-    (jobId: string) => {
-      stopPolling();
-      let consecutiveErrors = 0;
-
-      gridPollIntervalRef.current = window.setInterval(async () => {
-        try {
-          const job = await botApi.getGridSearchJobStatus(jobId);
-          consecutiveErrors = 0;
-
-          const current = typeof job.progress === 'number' ? job.progress : 0;
-          const total = typeof job.total === 'number' && job.total > 0 ? job.total : 16;
-          const percent = Math.min(100, Math.round((current / total) * 100));
-
-          setJobTotal(total);
-          setJobProgress(percent);
-          setJobStage(
-            current === 0
-              ? 'Cargando historial de velas y preparando las 16 combinaciones...'
-              : `Evaluando combinación ${current} de ${total} (${percent}%)...`
-          );
-
-          if (job.status === 'completed') {
-            stopPolling();
-            setRunningMode(null);
-            setActiveJobId(null);
-            setIsErrorFeedback(false);
-
-            if (job.result && typeof job.result === 'object') {
-              const report = job.result as GridSearchReportPayload;
-              setOptReport(report);
-              const totalTested = report?.totalCombinationsTested ?? total;
-              const qualified = report?.qualifiedCount ?? 0;
-              setFeedback(
-                `Grid Search finalizado: ${totalTested} combinaciones evaluadas, ${qualified} calificadas con >= ${minTrades} trades.`
-              );
-            } else {
-              setFeedback('Grid Search completado en segundo plano.');
-            }
-
-            if (job.proposals && Array.isArray(job.proposals)) {
-              setProposals(job.proposals);
-            } else {
-              await loadProposals();
-            }
-            return;
-          }
-
-          if (job.status === 'failed') {
-            stopPolling();
-            setRunningMode(null);
-            setActiveJobId(null);
-            setIsErrorFeedback(true);
-            setFeedback(
-              `Error en Grid Search: ${job.error || 'El trabajo falló o expiró en Upstash.'}`
-            );
-          }
-        } catch (err) {
-          consecutiveErrors += 1;
-          if (consecutiveErrors <= 4) {
-            setJobStage('Reconectando con el servidor para consultar progreso...');
-            return;
-          }
-          stopPolling();
-          setRunningMode(null);
-          setActiveJobId(null);
-          setIsErrorFeedback(true);
-          setFeedback(formatLabError(err));
-        }
-      }, 2000);
-    },
-    [loadProposals, minTrades, stopPolling]
-  );
-
   const handleRunOptimizer = async () => {
-    stopPolling();
     setRunningMode('optimizer');
     setFeedback(null);
     setIsErrorFeedback(false);
-    setJobTotal(16);
-    setJobProgress(0);
-    setJobStage('Iniciando Grid Search asíncrono (0 / 16 combinaciones)...');
     try {
       const res = await botApi.startGridSearchJob({
         instId: selectedPair,
@@ -445,17 +346,25 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
         candlesCount,
         minTradesRequired: minTrades,
       });
-      if (res?.jobId) {
-        setActiveJobId(res.jobId);
-        startGridSearchPolling(res.jobId);
+      if (res?.result && typeof res.result === 'object') {
+        const report = res.result as GridSearchReportPayload;
+        setOptReport(report);
+        const totalTested = report?.totalCombinationsTested ?? 16;
+        const qualified = report?.qualifiedCount ?? 0;
+        setFeedback(
+          `Grid Search finalizado: ${totalTested} combinaciones evaluadas, ${qualified} calificadas con >= ${minTrades} trades.`
+        );
+      }
+      if (res?.proposals && Array.isArray(res.proposals)) {
+        setProposals(res.proposals);
       } else {
-        setRunningMode(null);
+        await loadProposals();
       }
     } catch (err) {
-      setRunningMode(null);
-      setActiveJobId(null);
       setIsErrorFeedback(true);
       setFeedback(formatLabError(err));
+    } finally {
+      setRunningMode(null);
     }
   };
 
@@ -469,14 +378,12 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
     try {
       const res = await botApi.startWalkForwardJob(selectedPair, inSampleRatio);
       if (res?.jobId) {
-        setActiveJobId(res.jobId);
         pollBackgroundJob(res.jobId, 'walk-forward', 0);
       } else {
         setRunningMode(null);
       }
     } catch (err) {
       setRunningMode(null);
-      setActiveJobId(null);
       setIsErrorFeedback(true);
       setFeedback(formatLabError(err));
     }
@@ -612,7 +519,6 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
               onChange={(e) => {
                 const nextTf = e.target.value;
                 setTimeframe(nextTf);
-                setCandlesCount(getDefaultCandlesFor30Days(nextTf));
               }}
               className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
             >
@@ -624,11 +530,11 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
           </div>
 
           <div>
-            <label className="block text-slate-400 mb-1">Velas Históricas (30 días)</label>
+            <label className="block text-slate-400 mb-1">Velas Históricas</label>
             <input
               type="number"
               min={100}
-              max={12000}
+              max={1500}
               value={candlesCount}
               onChange={(e) => setCandlesCount(Number(e.target.value))}
               className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
@@ -661,28 +567,31 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
           </div>
         </div>
 
-        {(runningMode === 'optimizer' || runningMode === 'walkforward') && (
+        {runningMode === 'optimizer' && (
+          <div className="rounded-lg border border-sky-500/40 bg-sky-950/20 p-4 flex items-center gap-2.5 text-xs font-semibold text-sky-200">
+            <Loader2 className="h-4 w-4 animate-spin text-sky-400 shrink-0" />
+            <span>Optimizando (esto tomará ~5 segundos)...</span>
+          </div>
+        )}
+
+        {runningMode === 'walkforward' && (
           <div className="rounded-lg border border-sky-500/40 bg-sky-950/20 p-4 space-y-2.5 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-semibold text-sky-200">
                 <Loader2 className="h-4 w-4 animate-spin text-sky-400 shrink-0" />
-                <span>
-                  {runningMode === 'optimizer'
-                    ? `Ejecutando Grid Search (${Math.round((jobProgress / 100) * jobTotal)} / ${jobTotal} combinaciones)`
-                    : 'Procesando... (puede tardar unos minutos)'}
-                </span>
+                <span>Procesando... (puede tardar unos minutos)</span>
               </div>
               <span className="font-mono text-sky-300 font-bold tabular-nums">
-                {jobProgress}% {activeJobId ? `· Job ${activeJobId}` : ''}
+                {jobProgress}%
               </span>
             </div>
             <progress
-              value={Math.max(0, Math.min(100, jobProgress))}
+              value={Math.max(5, Math.min(100, jobProgress))}
               max={100}
               className="w-full h-2 rounded-full overflow-hidden [&::-webkit-progress-bar]:bg-slate-800 [&::-webkit-progress-value]:bg-sky-500 [&::-moz-progress-bar]:bg-sky-500"
             />
             <div className="text-[11px] font-mono text-slate-300">
-              {jobStage || 'Consultando progreso en Upstash Redis cada 2 segundos...'}
+              {jobStage || 'Consultando progreso en Upstash Redis cada 3 segundos...'}
             </div>
           </div>
         )}
