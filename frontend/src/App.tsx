@@ -74,6 +74,53 @@ export default function App() {
   const [panicModalOpen, setPanicModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [modeError, setModeError] = useState<string | null>(null);
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      return localStorage.getItem('app-theme') === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+
+  useEffect(() => {
+    const applyThemeToDom = (activeTheme: 'dark' | 'light') => {
+      if (activeTheme === 'light') {
+        document.documentElement.classList.remove('dark');
+        document.documentElement.classList.add('light-theme', 'light');
+        document.body.classList.add('light-theme', 'light');
+      } else {
+        document.documentElement.classList.add('dark');
+        document.documentElement.classList.remove('light-theme', 'light');
+        document.body.classList.remove('light-theme', 'light');
+      }
+    };
+
+    applyThemeToDom(theme);
+
+    const handleThemeEvent = (e: Event) => {
+      const custom = e as CustomEvent<'dark' | 'light'>;
+      const next =
+        custom.detail ||
+        (localStorage.getItem('app-theme') === 'light' ? 'light' : 'dark');
+      setTheme(next);
+      applyThemeToDom(next);
+    };
+
+    const handleStorageEvent = (e: StorageEvent) => {
+      if (e.key === 'app-theme') {
+        const next = e.newValue === 'light' ? 'light' : 'dark';
+        setTheme(next);
+        applyThemeToDom(next);
+      }
+    };
+
+    window.addEventListener('app-theme-change', handleThemeEvent);
+    window.addEventListener('storage', handleStorageEvent);
+    return () => {
+      window.removeEventListener('app-theme-change', handleThemeEvent);
+      window.removeEventListener('storage', handleStorageEvent);
+    };
+  }, [theme]);
 
   useEffect(() => {
     const token = getStoredSessionToken();
@@ -152,7 +199,11 @@ export default function App() {
   const isAdvancedActive = ADVANCED_NAV_ITEMS.some((item) => item.id === activeTab);
 
   return (
-    <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex flex-col md:flex-row overflow-x-hidden">
+    <div
+      className={`min-h-screen bg-[#0B0F17] text-slate-100 flex flex-col md:flex-row overflow-x-hidden ${
+        theme === 'light' ? 'light-theme light' : 'dark'
+      }`}
+    >
       {/* Desktop Sidebar Navigation (Hidden on mobile < 768px) */}
       <aside className="hidden md:flex md:w-[250px] shrink-0 border-r border-slate-800 bg-[#111827] flex-col justify-between">
         <div>

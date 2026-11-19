@@ -32,26 +32,34 @@ export const CandleEmaRsiChart: React.FC<Props> = ({
     const mainEl = mainContainerRef.current;
     const rsiEl = rsiContainerRef.current;
 
-    const mainChart = createChart(mainEl, {
-      width: mainEl.clientWidth || 720,
-      height: 300,
+    const isLight =
+      document.body.classList.contains('light-theme') ||
+      localStorage.getItem('app-theme') === 'light';
+
+    const getChartLayoutOptions = (light: boolean) => ({
       layout: {
-        background: { type: ColorType.Solid, color: '#0B0F17' },
-        textColor: '#94A3B8',
+        background: { type: ColorType.Solid, color: light ? '#FFFFFF' : '#0B0F17' },
+        textColor: light ? '#334155' : '#94A3B8',
         fontFamily: 'IBM Plex Mono, monospace',
       },
       grid: {
-        vertLines: { color: 'rgba(30, 41, 59, 0.5)' },
-        horzLines: { color: 'rgba(30, 41, 59, 0.5)' },
+        vertLines: { color: light ? 'rgba(203, 213, 225, 0.6)' : 'rgba(30, 41, 59, 0.5)' },
+        horzLines: { color: light ? 'rgba(203, 213, 225, 0.6)' : 'rgba(30, 41, 59, 0.5)' },
       },
       timeScale: {
-        borderColor: '#1E293B',
+        borderColor: light ? '#CBD5E1' : '#1E293B',
         timeVisible: true,
         secondsVisible: false,
       },
       rightPriceScale: {
-        borderColor: '#1E293B',
+        borderColor: light ? '#CBD5E1' : '#1E293B',
       },
+    });
+
+    const mainChart = createChart(mainEl, {
+      width: mainEl.clientWidth || 720,
+      height: 300,
+      ...getChartLayoutOptions(isLight),
     });
 
     const candleSeries = mainChart.addSeries(CandlestickSeries, {
@@ -63,13 +71,13 @@ export const CandleEmaRsiChart: React.FC<Props> = ({
     });
 
     const emaFastSeries = mainChart.addSeries(LineSeries, {
-      color: '#38BDF8',
+      color: isLight ? '#0284C7' : '#38BDF8',
       lineWidth: 2,
       title: `EMA ${emaFastPeriod}`,
     });
 
     const emaSlowSeries = mainChart.addSeries(LineSeries, {
-      color: '#F59E0B',
+      color: isLight ? '#D97706' : '#F59E0B',
       lineWidth: 2,
       title: `EMA ${emaSlowPeriod}`,
     });
@@ -77,23 +85,7 @@ export const CandleEmaRsiChart: React.FC<Props> = ({
     const rsiChart = createChart(rsiEl, {
       width: rsiEl.clientWidth || 720,
       height: 130,
-      layout: {
-        background: { type: ColorType.Solid, color: '#0B0F17' },
-        textColor: '#94A3B8',
-        fontFamily: 'IBM Plex Mono, monospace',
-      },
-      grid: {
-        vertLines: { color: 'rgba(30, 41, 59, 0.5)' },
-        horzLines: { color: 'rgba(30, 41, 59, 0.5)' },
-      },
-      timeScale: {
-        borderColor: '#1E293B',
-        timeVisible: true,
-        secondsVisible: false,
-      },
-      rightPriceScale: {
-        borderColor: '#1E293B',
-      },
+      ...getChartLayoutOptions(isLight),
     });
 
     const rsiSeries = rsiChart.addSeries(LineSeries, {

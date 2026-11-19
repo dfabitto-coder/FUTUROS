@@ -7,6 +7,8 @@ import {
   Sliders,
   AlertTriangle,
   RefreshCw,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import {
   FullBotSnapshot,
@@ -85,6 +87,32 @@ export const SettingsPage: React.FC<Props> = ({
   } | null>(null);
 
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [isLightTheme, setIsLightTheme] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('app-theme') === 'light';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    const nextTheme: 'dark' | 'light' = isLightTheme ? 'light' : 'dark';
+    try {
+      localStorage.setItem('app-theme', nextTheme);
+    } catch {
+      // ignore storage errors
+    }
+    if (isLightTheme) {
+      document.documentElement.classList.remove('dark');
+      document.documentElement.classList.add('light-theme', 'light');
+      document.body.classList.add('light-theme', 'light');
+    } else {
+      document.documentElement.classList.add('dark');
+      document.documentElement.classList.remove('light-theme', 'light');
+      document.body.classList.remove('light-theme', 'light');
+    }
+    window.dispatchEvent(new CustomEvent('app-theme-change', { detail: nextTheme }));
+  }, [isLightTheme]);
 
   useEffect(() => {
     setRiskForm(config);
@@ -271,6 +299,42 @@ export const SettingsPage: React.FC<Props> = ({
 
   return (
     <div className="space-y-6 min-w-0">
+      {/* Selector de Tema Oscuro / Tema Claro */}
+      <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          {isLightTheme ? (
+            <Sun className="h-5 w-5 text-amber-400 shrink-0" />
+          ) : (
+            <Moon className="h-5 w-5 text-emerald-400 shrink-0" />
+          )}
+          <div>
+            <div className="text-sm font-semibold text-slate-100">
+              Tema Claro
+            </div>
+            <p className="text-xs text-slate-400">
+              Alterna entre el Tema Oscuro por defecto y el Tema Claro de alto contraste (guardado en <code className="font-mono">localStorage: app-theme</code>).
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={isLightTheme}
+          aria-label="Tema Claro"
+          onClick={() => setIsLightTheme((prev) => !prev)}
+          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+            isLightTheme ? 'bg-emerald-600' : 'bg-slate-700'
+          }`}
+        >
+          <span
+            className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+              isLightTheme ? 'translate-x-5' : 'translate-x-0'
+            }`}
+          />
+        </button>
+      </div>
+
       {feedback && (
         <div className="rounded border border-emerald-500/40 bg-emerald-950/20 px-4 py-2.5 text-xs text-emerald-300 font-mono">
           {feedback}
