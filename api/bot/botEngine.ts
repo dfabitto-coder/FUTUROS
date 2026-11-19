@@ -247,8 +247,10 @@ export class BotEngine {
       this.lastActivationTs = this.lastActivationTs || Date.now();
     }
 
-    // Reconcile open positions with OKX
-    await this.reconcilePositionsWithOkx();
+    // Reconcile open positions with OKX ONLY if there are open positions tracked
+    if (positionManager.getOpenPositions().length > 0) {
+      await this.reconcilePositionsWithOkx(true);
+    }
 
     let traded = false;
     const actionDetails: string[] = [];
@@ -314,9 +316,9 @@ export class BotEngine {
           );
         }
 
-        // 3. Evaluate entry/exit strategy signals on closed candle when RUNNING
+        // 3. Evaluate entry/exit strategy signals on closed candle when RUNNING (defer persistState to end of tick)
         if (this.state === 'RUNNING') {
-          const evalRes = await this.evaluateAndExecuteOnClosedCandle(instId, latestCandle.ts);
+          const evalRes = await this.evaluateAndExecuteOnClosedCandle(instId, latestCandle.ts, true);
           if (evalRes.executed) {
             traded = true;
             actionDetails.push(`${instId}: ${evalRes.message}`);
@@ -325,11 +327,11 @@ export class BotEngine {
       }
     }
 
-    // 4. Execute Kill Switches & Cooldown checks
+    // 4. Execute Kill Switches & Cooldown checks (defer persistState to single write below)
     this.lastReconcileTs = Date.now();
-    await this.periodicRiskAndHealthCheck();
+    await this.periodicRiskAndHealthCheck(true);
 
-    // 5. Persist state & broadcast
+    // 5. Single consolidated write of estado_bot at the end of the cron tick & broadcast
     await this.persistState();
     this.broadcastSnapshot();
 
@@ -347,14 +349,16 @@ export class BotEngine {
     };
   }
 
-  private async reconcilePositionsWithOkx(): Promise<void> {
+  private async reconcilePositionsWithOkx(skipPersist = false): Promise<void> {
     // Clean up any legacy simulated OKXDEMO positions that were never on OKX
     const initialLocal = positionManager
       .getOpenPositions()
       .filter((p) => !p.posId.startsWith('OKXDEMO-'));
     if (initialLocal.length !== positionManager.getOpenPositions().length) {
       positionManager.setInitialPositions(initialLocal);
-      await this.persistState();
+      if (!skipPersist) {
+        await this.persistState();
+      }
     }
 
     const exchangeData = await okxRest.getOpenPositionsFromExchange(this.activeUserId, this.mode);
@@ -439,7 +443,9 @@ export class BotEngine {
     }
 
     positionManager.setInitialPositions(reconciled);
-    await this.persistState();
+    if (!skipPersist) {
+      await this.persistState();
+    }
   }
 
   /**
@@ -567,7 +573,8 @@ export class BotEngine {
 
   public async evaluateAndExecuteOnClosedCandle(
     instId: string,
-    candleTs = Date.now()
+    candleTs = Date.now(),
+    skipPersist = false
   ): Promise<{ executed: boolean; message: string; order?: OrderRecord }> {
     const balance = await okxRest.getAccountBalance(
       this.activeUserId,
@@ -639,8 +646,10 @@ export class BotEngine {
             closed.pnlPercent >= 0 ? '+' : ''
           }${closed.pnlPercent}%)`
         );
-        await this.persistState();
-        this.broadcastSnapshot();
+        if (!skipPersist) {
+          await this.persistState();
+          this.broadcastSnapshot();
+        }
       }
       return { executed: true, message: signal.reason };
     }
@@ -715,7 +724,7 @@ export class BotEngine {
           strategyId: this.config.activeStrategyId,
         });
 
-        await this.reconcilePositionsWithOkx();
+        await this.reconcilePositionsWithOkx(skipPersist);
 
         const msg = `Orden ${signal.side.toUpperCase()} ejecutada (filled) en OKX (${instId}): ordId=${
           execRes.order.ordId
@@ -733,14 +742,18 @@ export class BotEngine {
             execRes.order.stopLossPx || signal.stopLossPx
           } | TP: ${execRes.order.takeProfitPx || signal.takeProfitPx}\nModo: ${this.mode.toUpperCase()}`
         );
-        await this.persistState();
-        this.broadcastSnapshot();
+        if (!skipPersist) {
+          await this.persistState();
+          this.broadcastSnapshot();
+        }
         return { executed: true, message: msg, order: execRes.order };
       } else {
         this.lastError = execRes.error || 'Error enviando orden a OKX';
         await this.log('ERROR', 'OKX_API', this.lastError);
-        await this.periodicRiskAndHealthCheck();
-        this.broadcastSnapshot();
+        await this.periodicRiskAndHealthCheck(skipPersist);
+        if (!skipPersist) {
+          this.broadcastSnapshot();
+        }
         return { executed: false, message: this.lastError };
       }
     }
@@ -891,7 +904,7 @@ export class BotEngine {
     return { ok: false, message: exactError };
   }
 
-  private async periodicRiskAndHealthCheck(): Promise<void> {
+  private async periodicRiskAndHealthCheck(skipPersist = false): Promise<void> {
     if (this.isShuttingDown) return;
 
     // Check if cooldown has expired while PAUSED
@@ -909,15 +922,17 @@ export class BotEngine {
           'Cooldown de pérdidas consecutivas finalizado. Esperando confirmación manual (START) para volver a RUNNING.'
         );
       }
-      await this.persistState();
+      if (!skipPersist) {
+        await this.persistState();
+      }
     }
 
     if (this.state !== 'RUNNING' && this.state !== 'PAUSED') return;
 
-    // Periodic reconciliation with OKX (every 20s) so positions closed on OKX by SL/TP or manually are synced automatically
-    if (Date.now() - this.lastReconcileTs >= 20_000) {
+    // Periodic reconciliation with OKX (every 20s) ONLY if there are open positions
+    if (positionManager.getOpenPositions().length > 0 && Date.now() - this.lastReconcileTs >= 20_000) {
       this.lastReconcileTs = Date.now();
-      await this.reconcilePositionsWithOkx();
+      await this.reconcilePositionsWithOkx(skipPersist);
     }
 
     const balance = await okxRest.getAccountBalance(
@@ -944,7 +959,7 @@ export class BotEngine {
     });
 
     if (decision.action === 'KILL' && decision.reason) {
-      await this.triggerKillSwitch(decision.reason);
+      await this.triggerKillSwitch(decision.reason, skipPersist);
     } else if (
       decision.action === 'PAUSE_COOLDOWN' &&
       decision.reason &&
@@ -960,12 +975,14 @@ export class BotEngine {
         'Pausa por Pérdidas Consecutivas (Cooldown)',
         decision.reason
       );
-      await this.persistState();
-      this.broadcastSnapshot();
+      if (!skipPersist) {
+        await this.persistState();
+        this.broadcastSnapshot();
+      }
     }
   }
 
-  public async triggerKillSwitch(reason: string): Promise<void> {
+  public async triggerKillSwitch(reason: string, skipPersist = false): Promise<void> {
     this.state = 'KILLED';
     this.killReason = reason;
     this.lastTransitionTs = Date.now();
@@ -976,8 +993,10 @@ export class BotEngine {
       'KILL SWITCH ACTIVADO — Parada de Emergencia',
       `Motivo: ${reason}\nEstado: KILLED (requiere reactivación manual explícita)`
     );
-    await this.persistState();
-    this.broadcastSnapshot();
+    if (!skipPersist) {
+      await this.persistState();
+      this.broadcastSnapshot();
+    }
   }
 
   // Bot Lifecycle Actions

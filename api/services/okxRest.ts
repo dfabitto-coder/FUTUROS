@@ -97,6 +97,12 @@ const POS_MODE_LABELS: Record<string, string> = {
 export class OkxRestClient {
   private confirmedOrderCache: Map<string, OrderRecord> = new Map();
   private accountConfigCache: Map<string, { config: OkxAccountConfig; ts: number }> = new Map();
+  private accountBalanceCache: Map<string, { balance: AccountBalance; ts: number }> = new Map();
+  private candlesMemoryCache: Map<string, { candles: Candle[]; ts: number }> = new Map();
+
+  public invalidateBalanceCache(): void {
+    this.accountBalanceCache.clear();
+  }
 
   /**
    * Builds HTTP headers for OKX v5 private endpoints.
@@ -340,12 +346,19 @@ export class OkxRestClient {
     return fallback;
   }
 
-  // 1. GET /api/v5/account/balance
+  // 1. GET /api/v5/account/balance (cached in memory for 60s to minimize OKX & Upstash getDailyStats calls per tick)
   public async getAccountBalance(
     userId: string,
     mode: TradingMode,
-    openPositions: Position[] = []
+    openPositions: Position[] = [],
+    forceRefresh = false
   ): Promise<AccountBalance> {
+    const cacheKey = `${userId}:${mode}`;
+    const cached = this.accountBalanceCache.get(cacheKey);
+    if (!forceRefresh && cached && Date.now() - cached.ts < 60_000) {
+      return cached.balance;
+    }
+
     const dailyStats = await upstash.getDailyStats();
     const res = await this.requestPrivate<
       Array<{
@@ -377,7 +390,7 @@ export class OkxRestClient {
       const unrealizedPnlUsdt = Number(usdtDetail?.upl || 0);
       const initialDaily = dailyStats.startingBalanceUsdt || rawTotalEq || 10000;
 
-      return {
+      const balance: AccountBalance = {
         totalEqUsdt: Number(rawTotalEq.toFixed(2)),
         availEqUsdt: Number(rawAvailEq.toFixed(2)),
         frozenUsdt: Number(frozenUsdt.toFixed(2)),
@@ -391,10 +404,12 @@ export class OkxRestClient {
         source: 'okx_api',
         updatedAt: Date.now(),
       };
+      this.accountBalanceCache.set(cacheKey, { balance, ts: Date.now() });
+      return balance;
     }
 
     // SI FALLA OKX O NO HAY CREDENCIALES: Devolvemos ceros y el error real.
-    return {
+    const errBalance = {
       totalEqUsdt: 0,
       availEqUsdt: 0,
       frozenUsdt: 0,
@@ -407,6 +422,8 @@ export class OkxRestClient {
       error: res.error || 'Error desconocido al conectar con OKX',
       updatedAt: Date.now(),
     } as AccountBalance;
+    this.accountBalanceCache.set(cacheKey, { balance: errBalance, ts: Date.now() });
+    return errBalance;
   }
 
   // 2. GET /api/v5/account/positions (real synchronization & reconciliation with OKX)
@@ -484,13 +501,19 @@ export class OkxRestClient {
     return { fromExchange: false, error: res.error, positions: [] };
   }
 
-  // 3. GET /api/v5/market/candles (Never injects synthetic candles on live/WebSocket ticks; uses cached real candles on transient error)
+  // 3. GET /api/v5/market/candles (Cached in memory with 30s TTL; never injects synthetic candles on live/WebSocket ticks)
   public async getCandles(
     instId: string,
     bar = '5m',
     limit = 120,
     allowSyntheticFallback = false
   ): Promise<Candle[]> {
+    const memKey = `${instId}:${bar}`;
+    const memCached = this.candlesMemoryCache.get(memKey);
+    if (memCached && memCached.candles.length >= Math.min(limit, 5) && Date.now() - memCached.ts < 30_000) {
+      return memCached.candles.slice(-limit);
+    }
+
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 5000);
@@ -515,11 +538,19 @@ export class OkxRestClient {
               confirm: row[8] === '1',
             }))
             .sort((a, b) => a.ts - b.ts);
+          const existingLen = memCached?.candles.length || 0;
+          if (parsed.length >= existingLen) {
+            this.candlesMemoryCache.set(memKey, { candles: parsed, ts: Date.now() });
+          }
           return parsed;
         }
       }
     } catch {
       // Transient network timeout: check cached real candles in Upstash before anything else
+    }
+
+    if (memCached && memCached.candles.length > 0) {
+      return memCached.candles.slice(-limit);
     }
 
     const cachedReal = await upstash.getCachedCandles(instId, bar);
@@ -1022,6 +1053,7 @@ export class OkxRestClient {
           createdAt: Date.now(),
         };
         this.confirmedOrderCache.set(params.clOrdId, ord);
+        this.invalidateBalanceCache();
         return { ok: true, order: ord };
       }
 
@@ -1064,6 +1096,7 @@ export class OkxRestClient {
         bodyPayload
       );
       if (res.ok) {
+        this.invalidateBalanceCache();
         return { ok: true };
       }
       lastError = res.error || lastError;

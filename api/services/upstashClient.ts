@@ -1122,9 +1122,9 @@ export class UpstashRedisService {
     return updated;
   }
 
-  // 8. logs_recientes (stored in local memory / /tmp to save Upstash command & storage quota)
+  // 8. logs_recientes (500 entries, 3 days TTL, stored in local memory / /tmp to save Upstash command & storage quota)
   public async pushLog(entry: LogEntry): Promise<void> {
-    await this.lpush('logs_recientes', JSON.stringify(entry), 400, 86400 * 3);
+    await this.lpush('logs_recientes', JSON.stringify(entry), 500, 86400 * 3);
   }
 
   public async getRecentLogs(limit = 200): Promise<LogEntry[]> {
