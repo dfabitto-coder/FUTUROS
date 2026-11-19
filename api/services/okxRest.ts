@@ -10,7 +10,6 @@ import {
 } from '../types/index.js';
 import {
   DEFAULT_INSTRUMENTS,
-  getContractValue,
   getSectorForInstrument,
 } from '../config/strategy.config.js';
 import { roundPriceToTick } from '../strategy/indicators.js';

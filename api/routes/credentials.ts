@@ -7,7 +7,7 @@ import {
 } from '../auth/authMiddleware.js';
 import { botEngine } from '../bot/botEngine.js';
 import { okxRest } from '../services/okxRest.js';
-import { upstash } from '../services/upstashClient.js';
+import { upstash, VAULT_COOKIE_NAME } from '../services/upstashClient.js';
 import { TelegramEventPreferences, TradingMode } from '../types/index.js';
 import {
   isValidTelegramTokenFormat,
@@ -18,15 +18,28 @@ import {
 export const credentialsRouter = Router();
 const credLimiter = createRateLimiter(30, 60_000);
 
+function setVaultCookie(res: Response, vaultToken?: string): void {
+  if (!vaultToken) return;
+  const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+  res.cookie(VAULT_COOKIE_NAME, vaultToken, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isProd,
+    maxAge: 30 * 24 * 3600 * 1000,
+    path: '/',
+  });
+}
+
 /**
  * GET /api/credentials/status
- * Queries Upstash Redis for the current encrypted credentials status (OKX Demo, OKX Real, Telegram, CRON_SECRET)
+ * Queries Upstash Redis (and Server Vault fallback) for the current encrypted credentials status
  * without ever returning plaintext secrets.
  */
 credentialsRouter.get('/status', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const userId = req.user?.userId || DEFAULT_OPERATOR_ID;
     const status = await upstash.getOkxCredentialsStatus(userId);
+    setVaultCookie(res, status.vaultToken);
     res.json({
       ok: true,
       ...status,
@@ -38,6 +51,28 @@ credentialsRouter.get('/status', requireAuth, async (req: AuthenticatedRequest, 
     });
   }
 });
+
+/**
+ * POST /api/credentials/purge-cache
+ * Deletes volatile keys (logs_recientes, ordenes_recientes, velas_cache:*) from remote Upstash
+ * to free up storage and command quota so credentials have space.
+ */
+credentialsRouter.post(
+  '/purge-cache',
+  requireAuth,
+  credLimiter,
+  async (_req: AuthenticatedRequest, res: Response) => {
+    try {
+      const result = await upstash.purgeVolatileKeysFromRemote();
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: (err as Error).message || 'Error liberando espacio en Upstash.',
+      });
+    }
+  }
+);
 
 const handleSaveCredentials = async (req: AuthenticatedRequest, res: Response) => {
   try {
@@ -90,7 +125,7 @@ const handleSaveCredentials = async (req: AuthenticatedRequest, res: Response) =
         `Credenciales de OKX (${mode.toUpperCase()}) cifradas con AES-256-GCM y guardadas en Upstash Redis`
       );
       messages.push(
-        `Credenciales OKX (${mode.toUpperCase()}) cifradas con AES-256-GCM y guardadas en Upstash.`
+        `Credenciales OKX (${mode.toUpperCase()}) cifradas con AES-256-GCM y guardadas con respaldo de Bóveda Serverless.`
       );
     }
 
@@ -122,7 +157,7 @@ const handleSaveCredentials = async (req: AuthenticatedRequest, res: Response) =
         'TELEGRAM_CONFIG_UPDATE',
         `Credenciales de Telegram cifradas con AES-256-GCM y guardadas en Upstash Redis`
       );
-      messages.push('Configuración de Telegram cifrada con AES-256-GCM y guardada en Upstash.');
+      messages.push('Configuración de Telegram cifrada con AES-256-GCM y guardada.');
     }
 
     // 3. Save CRON_SECRET encrypted with AES-256-GCM in Upstash (`config:cron_secret`)
@@ -134,35 +169,37 @@ const handleSaveCredentials = async (req: AuthenticatedRequest, res: Response) =
         'CREDENTIALS_UPDATE',
         'Token CRON_SECRET cifrado con AES-256-GCM y guardado en Upstash Redis'
       );
-      messages.push('CRON_SECRET guardado y cifrado en Upstash.');
+      messages.push('CRON_SECRET guardado y cifrado.');
     }
 
     if (messages.length === 0) {
       res.status(400).json({
-        error: 'No se recibieron credenciales válidas para guardar en Upstash.',
+        error: 'No se recibieron credenciales válidas para guardar.',
       });
       return;
     }
 
     botEngine.broadcastSnapshot();
     const status = await upstash.getOkxCredentialsStatus(userId);
+    setVaultCookie(res, status.vaultToken);
 
     res.json({
       ok: true,
       message: messages.join(' '),
       status,
+      vaultToken: status.vaultToken,
     });
   } catch (err) {
     res.status(500).json({
       ok: false,
-      error: (err as Error).message || 'Error guardando credenciales en Upstash.',
+      error: (err as Error).message || 'Error guardando credenciales.',
     });
   }
 };
 
 /**
  * POST /api/credentials & PUT /api/credentials
- * Encrypts credentials with AES-256-GCM and stores them immediately in Upstash Redis.
+ * Encrypts credentials with AES-256-GCM and stores them immediately in Upstash Redis + Server Vault.
  */
 credentialsRouter.post('/', requireAuth, credLimiter, handleSaveCredentials);
 credentialsRouter.put('/', requireAuth, credLimiter, handleSaveCredentials);

@@ -140,10 +140,21 @@ const handleSaveBotCredentials = async (req: AuthenticatedRequest, res: Response
     `Credenciales de OKX (${mode.toUpperCase()}) cifradas con AES-256-GCM y guardadas en Upstash`
   );
   const status = await upstash.getOkxCredentialsStatus(req.user!.userId);
+  if (status.vaultToken) {
+    const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+    res.cookie('bot_okx_vault', status.vaultToken, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: isProd,
+      maxAge: 30 * 24 * 3600 * 1000,
+      path: '/',
+    });
+  }
   res.json({
     ok: true,
     message: `Credenciales OKX (${mode.toUpperCase()}) cifradas con AES-256-GCM y guardadas en Upstash.`,
     status,
+    vaultToken: status.vaultToken,
   });
 };
 

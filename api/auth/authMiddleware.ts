@@ -112,12 +112,9 @@ export async function requireAuth(
       return;
     }
 
-    // 1. Check self-verifying HMAC session token first (survives restarts/deploys)
+    // 1. Check self-verifying HMAC session token first (survives restarts/deploys with 0 Upstash calls)
     const verified = verifySignedSessionToken(sessionId);
     if (verified) {
-      if (verified.userId && verified.userId !== DEFAULT_OPERATOR_ID) {
-        void upstash.set('ultimo_usuario_activo', verified.userId);
-      }
       req.user = {
         userId: verified.userId,
         email: verified.email,
@@ -130,9 +127,6 @@ export async function requireAuth(
     // 2. Check Upstash Redis session store
     const session = await upstash.getSession(sessionId);
     if (session) {
-      if (session.userId && session.userId !== DEFAULT_OPERATOR_ID) {
-        void upstash.set('ultimo_usuario_activo', session.userId);
-      }
       req.user = {
         userId: session.userId,
         email: session.email,

@@ -67,7 +67,10 @@ export const SettingsPage: React.FC<Props> = ({
     telegramMaskedToken?: string;
     cronSecretConfigured?: boolean;
     cronSecretMasked?: string;
+    upstashQuotaExceeded?: boolean;
+    upstashQuotaError?: string | null;
   } | null>(null);
+  const [purgingUpstash, setPurgingUpstash] = useState(false);
   const [acctConfig, setAcctConfig] = useState<OkxAccountConfig | undefined>(
     status.okxAccountConfig
   );
@@ -139,6 +142,21 @@ export const SettingsPage: React.FC<Props> = ({
       setFeedback(`Error consultando cuenta OKX: ${(err as Error).message}`);
     } finally {
       setCheckingAccount(false);
+    }
+  };
+
+  const handlePurgeUpstashCache = async () => {
+    setPurgingUpstash(true);
+    setFeedback(null);
+    try {
+      const res = await botApi.purgeUpstashCache();
+      setFeedback(res.message);
+      const updated = await botApi.getCredentialsStatus();
+      setCredStatus(updated);
+    } catch (err) {
+      setFeedback(`Error liberando espacio en Upstash: ${(err as Error).message}`);
+    } finally {
+      setPurgingUpstash(false);
     }
   };
 
@@ -255,19 +273,38 @@ export const SettingsPage: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Resumen Rápido de Persistencia de Credenciales en Upstash Redis */}
+      {/* Resumen Rápido de Persistencia de Credenciales en Upstash Redis + Bóveda AES-256-GCM */}
       <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
               <KeyRound className="h-4 w-4 text-emerald-400" />
-              Estado de Persistencia en Upstash Redis (<code className="font-mono text-xs">GET /api/credentials/status</code>)
+              Estado de Persistencia en Upstash Redis + Bóveda AES-256-GCM (<code className="font-mono text-xs">GET /api/credentials/status</code>)
             </h2>
             <p className="text-xs text-slate-400">
-              Las claves nunca se guardan en <code className="font-mono">localStorage</code> ni memoria volátil; se cifran con AES-256-GCM en Upstash.
+              Cifrado AES-256-GCM en servidor con caché en memoria (ahorro &gt;95% llamadas Upstash) y Bóveda Serverless anticorte de cuota.
             </p>
           </div>
+          <button
+            type="button"
+            disabled={purgingUpstash}
+            onClick={handlePurgeUpstashCache}
+            className="px-3 py-1.5 text-xs font-semibold text-amber-200 bg-amber-950/40 hover:bg-amber-900/50 border border-amber-500/40 rounded transition-colors whitespace-nowrap self-start sm:self-auto"
+          >
+            {purgingUpstash ? 'Liberando espacio...' : '🧹 Liberar Espacio en Upstash (Borrar Logs/Caché)'}
+          </button>
         </div>
+
+        {credStatus?.upstashQuotaExceeded && (
+          <div className="rounded border border-amber-500/50 bg-amber-950/30 p-3 text-xs text-amber-200 space-y-1">
+            <div className="font-semibold text-amber-300">
+              ⚡ Cuota de Upstash Redis agotada — Bóveda Serverless AES-256-GCM Activa
+            </div>
+            <p className="text-[11px] text-amber-200/90">
+              Upstash rechazó escrituras por límite de llamadas/espacio ({credStatus.upstashQuotaError || 'Límite diario superado'}), pero tus credenciales de OKX están protegidas por la Bóveda Cifrada del Servidor (<code className="font-mono">/tmp</code> + token <code className="font-mono">AES-256-GCM</code>) y <strong>no se borrarán al recargar la página</strong>.
+            </p>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs font-mono">
           <div

@@ -9,6 +9,7 @@ import {
   ensureDefaultUserSeeded,
 } from './auth/authMiddleware.js';
 import { botEngine } from './bot/botEngine.js';
+import { upstash, VAULT_COOKIE_NAME } from './services/upstashClient.js';
 import { authRouter } from './routes/auth.js';
 import { botRouter } from './routes/bot.js';
 import { balanceRouter } from './routes/balance.js';
@@ -57,14 +58,24 @@ export function createApiApp(): express.Express {
       origin: corsOriginHandler,
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'x-cron-secret'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'x-cron-secret', 'x-bot-vault'],
     })
   );
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
 
-  // Normalize URL prefix so routes work identically both locally (/api/...) and on Vercel Serverless
+  // Normalize URL prefix and hydrate AES-256-GCM Server Vault so credentials survive Vercel cold starts & Upstash quota limits
   app.use(async (req, _res, next) => {
+    const headerVault = req.headers['x-bot-vault'];
+    const cookieVault = req.cookies?.[VAULT_COOKIE_NAME];
+    const vaultToken =
+      (typeof headerVault === 'string' && headerVault) ||
+      (typeof cookieVault === 'string' && cookieVault) ||
+      undefined;
+    if (vaultToken) {
+      upstash.hydrateFromEncryptedServerVault(vaultToken);
+    }
+
     if (
       !req.url.startsWith('/api/') &&
       !req.url.startsWith('/health') &&

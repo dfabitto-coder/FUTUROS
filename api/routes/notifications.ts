@@ -45,10 +45,22 @@ notificationsRouter.put('/', async (req: AuthenticatedRequest, res: Response) =>
 
   const cfg = await upstash.getDecryptedTelegramConfig(req.user!.userId);
   const tokenFormatValid = cfg.botToken ? isValidTelegramTokenFormat(cfg.botToken) : false;
+  const vaultToken = upstash.exportEncryptedServerVault(req.user!.userId) || undefined;
+  if (vaultToken) {
+    const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+    res.cookie('bot_okx_vault', vaultToken, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: isProd,
+      maxAge: 30 * 24 * 3600 * 1000,
+      path: '/',
+    });
+  }
   botEngine.broadcastSnapshot();
 
   res.json({
     ok: true,
+    vaultToken,
     message: tokenFormatValid
       ? 'Configuración de Telegram cifrada (AES-256-GCM) y guardada en Upstash.'
       : 'Guardado en Upstash, pero verifica el formato del Bot Token (debe ser NUMEROS:SECRETO de @BotFather).',

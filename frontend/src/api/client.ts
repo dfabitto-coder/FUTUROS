@@ -192,7 +192,7 @@ export const botApi = {
       body: JSON.stringify({ instId }),
     }),
 
-  // Credentials (Encrypted AES-256-GCM in Upstash Redis)
+  // Credentials (Encrypted AES-256-GCM in Upstash Redis + Server Vault)
   getCredentialsStatus: () =>
     apiRequest<{
       ok?: boolean;
@@ -205,6 +205,9 @@ export const botApi = {
       telegramChatId?: string;
       cronSecretConfigured?: boolean;
       cronSecretMasked?: string;
+      upstashQuotaExceeded?: boolean;
+      upstashQuotaError?: string | null;
+      vaultToken?: string;
     }>('/api/credentials/status'),
   saveCredentials: (payload: {
     mode?: TradingMode;
@@ -218,6 +221,7 @@ export const botApi = {
     apiRequest<{
       ok: boolean;
       message: string;
+      vaultToken?: string;
       status?: {
         demoConfigured: boolean;
         demoMaskedKey: string;
@@ -226,10 +230,21 @@ export const botApi = {
         telegramConfigured?: boolean;
         cronSecretConfigured?: boolean;
         cronSecretMasked?: string;
+        upstashQuotaExceeded?: boolean;
+        upstashQuotaError?: string | null;
+        vaultToken?: string;
       };
     }>('/api/credentials', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+  purgeUpstashCache: () =>
+    apiRequest<{
+      ok: boolean;
+      deletedCount: number;
+      message: string;
+    }>('/api/credentials/purge-cache', {
+      method: 'POST',
     }),
   triggerCronTick: (token: string) =>
     apiRequest<{

@@ -208,7 +208,8 @@ export interface AccountBalance {
   dailyRealizedPnlPercent: number;
   initialDailyBalanceUsdt: number;
   mode: TradingMode;
-  source: 'okx_api' | 'demo_simulator';
+  source: 'okx_api' | 'demo_simulator' | 'okx_api_error';
+  error?: string;
   updatedAt: number;
 }
 
