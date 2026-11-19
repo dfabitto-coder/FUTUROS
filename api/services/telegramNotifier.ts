@@ -9,6 +9,8 @@ import { upstash } from './upstashClient.js';
 
 export type TelegramEventType = keyof TelegramEventPreferences;
 
+export const TELEGRAM_MESSAGE_PREFIX = '📊 BOT 2';
+
 export class TelegramNotifierService {
   public async isConfigured(userId = 'usr_admin_default'): Promise<boolean> {
     const config = await upstash.getDecryptedTelegramConfig(userId);
@@ -40,9 +42,15 @@ export class TelegramNotifierService {
         return { sent: false, reason: `Event ${eventType} disabled by user preferences` };
       }
 
+      const cleanTitle = title.replace(/^📊\s*BOT\s*2\s*[-—:]?\s*/i, '').trim();
+      const formattedOverride =
+        rawOverrideText && !rawOverrideText.startsWith(TELEGRAM_MESSAGE_PREFIX)
+          ? `${TELEGRAM_MESSAGE_PREFIX} - ${rawOverrideText}`
+          : rawOverrideText;
+
       const text =
-        rawOverrideText ||
-        `<b>[BOT] ${title}</b>\n${details}\n<i>${new Date().toISOString()}</i>`;
+        formattedOverride ||
+        `${TELEGRAM_MESSAGE_PREFIX} - <b>${cleanTitle}</b>\n${details}\n<i>${new Date().toISOString()}</i>`;
 
       const sendWithToken = async (tk: string, cid: string) => {
         const url = `https://api.telegram.org/bot${tk}/sendMessage`;
@@ -85,7 +93,7 @@ export class TelegramNotifierService {
     strategyName: string,
     regime: string
   ): Promise<{ sent: boolean; reason?: string }> {
-    const message = `📊 BOT 2 - Estrategia cambiada automáticamente a ${strategyName} por régimen ${regime}`;
+    const message = `${TELEGRAM_MESSAGE_PREFIX} - Estrategia cambiada automáticamente a ${strategyName} por régimen ${regime}`;
     return this.notify(
       userId,
       'strategyRecommendation',
@@ -97,13 +105,13 @@ export class TelegramNotifierService {
 
   /**
    * Mandatory Notification: Risk Profile Change
-   * Exact required text: "⚙️ Perfil de riesgo cambiado a [Perfil]"
+   * Exact required text: "📊 BOT 2 - ⚙️ Perfil de riesgo cambiado a [Perfil]"
    */
   public async notifyRiskProfileChange(
     userId: string,
     profileLabel: string
   ): Promise<{ sent: boolean; reason?: string }> {
-    const message = `⚙️ Perfil de riesgo cambiado a ${profileLabel}`;
+    const message = `${TELEGRAM_MESSAGE_PREFIX} - ⚙️ Perfil de riesgo cambiado a ${profileLabel}`;
     return this.notify(
       userId,
       'lifecycle',
@@ -187,7 +195,7 @@ export class TelegramNotifierService {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           chat_id: chatId,
-          text: `<b>[BOT — Modo Autónomo Desatendido]</b>\n✅ Conexión de alertas verificada correctamente (${botUsername}).\nRecibirás avisos automáticos de aperturas, cierres con P&L, cambios de perfil/estrategia y Kill Switches.\nTimestamp: ${new Date().toISOString()}`,
+          text: `${TELEGRAM_MESSAGE_PREFIX} - <b>Modo Autónomo Desatendido</b>\n✅ Conexión de alertas verificada correctamente (${botUsername}).\nRecibirás avisos automáticos de aperturas, cierres con P&L, cambios de perfil/estrategia y Kill Switches.\nTimestamp: ${new Date().toISOString()}`,
           parse_mode: 'HTML',
         }),
       });
