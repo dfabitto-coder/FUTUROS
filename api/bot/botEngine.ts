@@ -249,7 +249,15 @@ export class BotEngine {
 
     // Reconcile open positions with OKX ONLY if there are open positions tracked
     if (positionManager.getOpenPositions().length > 0) {
-      await this.reconcilePositionsWithOkx(true);
+      try {
+        await this.reconcilePositionsWithOkx(true);
+      } catch {
+        await this.log(
+          'WARN',
+          'Reconciliation',
+          'No se pudo conectar a OKX tras 3 intentos. Omitiendo reconciliación y continuando con evaluación de velas.'
+        );
+      }
     }
 
     let traded = false;
@@ -361,14 +369,38 @@ export class BotEngine {
       }
     }
 
-    const exchangeData = await okxRest.getOpenPositionsFromExchange(this.activeUserId, this.mode);
-    if (!exchangeData.fromExchange) {
+    type ExchangePositionsResult = Awaited<
+      ReturnType<typeof okxRest.getOpenPositionsFromExchange>
+    >;
+    let exchangeData: ExchangePositionsResult | null = null;
+    const maxAttempts = 3;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const res = await okxRest.getOpenPositionsFromExchange(this.activeUserId, this.mode);
+        exchangeData = res;
+        if (res.fromExchange) {
+          break;
+        }
+      } catch (err) {
+        exchangeData = {
+          fromExchange: false,
+          error: (err as Error).message,
+          positions: [],
+        };
+      }
+
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    }
+
+    if (!exchangeData || !exchangeData.fromExchange) {
       await this.log(
         'WARN',
         'Reconciliation',
-        `No se pudo sincronizar con GET /api/v5/account/positions (${
-          exchangeData.error || 'Sin conexión o credenciales'
-        }).`
+        'No se pudo conectar a OKX tras 3 intentos. Omitiendo reconciliación y continuando con evaluación de velas.',
+        exchangeData?.error ? { error: exchangeData.error } : undefined
       );
       return;
     }
