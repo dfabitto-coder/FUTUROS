@@ -183,6 +183,23 @@ export class BotEngine {
    * 5. Returns `{ status: "ok", action: "hold" | "traded" }` immediately.
    */
   public async executeCronTick(): Promise<{
+    async executeCronTick(): Promise<CronTickResult> {
+  // LOG 1: Inicio del tick
+  await this.log('INFO', 'CronTick', `Iniciando tick. Estado: ${this.state}, Watchlist: ${this.watchlist.length} pares`);
+
+  // ... código existente ...
+
+  // Dentro del bucle que evalúa cada par, añade:
+  await this.log('INFO', 'CronTick', `Evaluando ${instId}...`);
+
+  // Cuando decida si operar o no, añade:
+  await this.log('INFO', 'CronTick', `${instId}: ${decision} (razón: ${reason})`);
+
+  // Al final del tick, añade:
+  await this.log('INFO', 'CronTick', `Tick completado. Evaluados: ${evaluatedPairs.length} pares. Acción: ${action}`);
+
+  return { ... };
+}
     status: 'ok';
     action: 'hold' | 'traded';
     details: string;
