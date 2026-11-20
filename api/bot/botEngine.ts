@@ -174,7 +174,7 @@ export class BotEngine {
   }
 
   /**
-   * Serverless Cron Tick Execution (`GET /api/cron/tick?token=TU_CRON_SECRET`):
+   * Serverless Cron Tick Execution (`GET /api/cron/tick`):
    * Invoked every 1 or 5 minutes by an external Cron service (e.g. cron-job.org).
    * 1. Rehydrates state, config & Kill Switch counters from Upstash.
    * 2. Evaluates current closed candles across watchlist and manages open positions (SL/TP/Trailing).
@@ -183,23 +183,6 @@ export class BotEngine {
    * 5. Returns `{ status: "ok", action: "hold" | "traded" }` immediately.
    */
   public async executeCronTick(): Promise<{
-    async executeCronTick(): Promise<CronTickResult> {
-  // LOG 1: Inicio del tick
-  await this.log('INFO', 'CronTick', `Iniciando tick. Estado: ${this.state}, Watchlist: ${this.watchlist.length} pares`);
-
-  // ... código existente ...
-
-  // Dentro del bucle que evalúa cada par, añade:
-  await this.log('INFO', 'CronTick', `Evaluando ${instId}...`);
-
-  // Cuando decida si operar o no, añade:
-  await this.log('INFO', 'CronTick', `${instId}: ${decision} (razón: ${reason})`);
-
-  // Al final del tick, añade:
-  await this.log('INFO', 'CronTick', `Tick completado. Evaluados: ${evaluatedPairs.length} pares. Acción: ${action}`);
-
-  return { ... };
-}
     status: 'ok';
     action: 'hold' | 'traded';
     details: string;
@@ -264,6 +247,12 @@ export class BotEngine {
       this.lastActivationTs = this.lastActivationTs || Date.now();
     }
 
+    await this.log(
+      'INFO',
+      'CronTick',
+      `Iniciando tick. Estado: ${this.state}, Watchlist: ${this.watchlist.length} pares`
+    );
+
     // Reconcile open positions with OKX ONLY if there are open positions tracked
     if (positionManager.getOpenPositions().length > 0) {
       try {
@@ -288,6 +277,8 @@ export class BotEngine {
       );
 
       for (const instId of this.watchlist) {
+        await this.log('INFO', 'CronTick', `Evaluando ${instId}...`);
+
         const candles = await strategyEngine.ensurePairInitialized(
           instId,
           this.config.executionTimeframe,
@@ -297,7 +288,10 @@ export class BotEngine {
           latestCandles.get(instId) ||
           (candles.length > 0 ? candles[candles.length - 1] : null);
 
-        if (!latestCandle) continue;
+        if (!latestCandle) {
+          await this.log('INFO', 'CronTick', `${instId}: HOLD (razón: Sin velas disponibles)`);
+          continue;
+        }
 
         strategyEngine.ingestCandle(instId, latestCandle);
         this.lastProcessedCandleTs = Date.now();
@@ -344,6 +338,8 @@ export class BotEngine {
         // 3. Evaluate entry/exit strategy signals on closed candle when RUNNING (defer persistState to end of tick)
         if (this.state === 'RUNNING') {
           const evalRes = await this.evaluateAndExecuteOnClosedCandle(instId, latestCandle.ts, true);
+          const decision = evalRes.executed ? 'TRADE' : 'HOLD';
+          await this.log('INFO', 'CronTick', `${instId}: ${decision} (razón: ${evalRes.message})`);
           if (evalRes.executed) {
             traded = true;
             actionDetails.push(`${instId}: ${evalRes.message}`);
@@ -357,12 +353,18 @@ export class BotEngine {
     await this.periodicRiskAndHealthCheck(true);
 
     // 5. Single consolidated write of estado_bot at the end of the cron tick & broadcast
+    const action: 'hold' | 'traded' = traded ? 'traded' : 'hold';
+    await this.log(
+      'INFO',
+      'CronTick',
+      `Tick completado. Evaluados: ${this.watchlist.length} pares. Acción: ${action}`
+    );
     await this.persistState();
     this.broadcastSnapshot();
 
     return {
       status: 'ok',
-      action: traded ? 'traded' : 'hold',
+      action,
       details:
         actionDetails.length > 0
           ? actionDetails.join(' | ')
