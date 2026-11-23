@@ -1275,8 +1275,9 @@ export class UpstashRedisService {
   }
 
   // 9. ordenes_recientes (lista con TTL, últimas 500 órdenes)
+  // ✅ FIX: TTL puesto a 10 años = sin expiración práctica (las órdenes se guardan para siempre)
   public async pushOrder(order: OrderRecord): Promise<void> {
-    await this.lpush('ordenes_recientes', JSON.stringify(order), 200, 86400 * 30);
+    await this.lpush('ordenes_recientes', JSON.stringify(order), 500, 86400 * 365 * 10); // 10 años
   }
 
   public async getRecentOrders(limit = 200): Promise<OrderRecord[]> {

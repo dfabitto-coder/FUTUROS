@@ -302,9 +302,16 @@ export class PositionManager {
 
     this.positions.delete(posId);
     
-    // Guardamos en Upstash de forma asíncrona pero no bloqueante para evitar timeouts
-    void upstash.pushOrder(closeOrder);
-    void upstash.updateDailyStats(pnlUsdt, pnlUsdt >= 0, pnlPercent < 0 ? Math.abs(pnlPercent) : 0);
+    // ✅ FIX: Usar await en lugar de void. 
+    // En Vercel Serverless, debemos esperar a que Upstash confirme el guardado 
+    // antes de que la función termine, o los datos se pierden.
+    try {
+      await upstash.pushOrder(closeOrder);
+      await upstash.updateDailyStats(pnlUsdt, pnlUsdt >= 0, pnlPercent < 0 ? Math.abs(pnlPercent) : 0);
+    } catch (err) {
+      console.error(`[PositionManager] Error guardando orden en Upstash: ${err}`);
+      // Aunque falle el guardado, no impedimos que el bot siga funcionando
+    }
 
     return {
       position: pos,
