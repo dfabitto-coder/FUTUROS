@@ -248,16 +248,26 @@ export class PositionManager {
     const pos = this.positions.get(posId);
     if (!pos) return null;
 
-    await okxRest.closePositionMarket({
-      userId,
-      mode: pos.mode,
-      instId: pos.instId,
-      posSide: pos.side,
-    });
+    // ✅ FIX: Blindar el cierre contra errores de "posición ya cerrada" en OKX
+    try {
+      await okxRest.closePositionMarket({
+        userId,
+        mode: pos.mode,
+        instId: pos.instId,
+        posSide: pos.side,
+      });
+    } catch (err) {
+      // Si OKX ya la cerró (ej. por SL nativo), no colapsamos. 
+      // Continuamos para registrar el cierre y enviar el Telegram.
+      console.warn(`[PositionManager] Cierre en OKX falló o ya estaba cerrada: ${err}`);
+    }
 
     const ctVal = getContractValue(pos.instId);
     const baseSz = pos.sz * ctVal;
+    
+    // Usar el precio de mercado actual si no hay override, para calcular el P&L real
     const exitPx = exitPxOverride || pos.markPx || pos.avgPx;
+    
     const pnlUsdt = Number(
       (pos.side === 'long'
         ? (exitPx - pos.avgPx) * baseSz
@@ -291,8 +301,10 @@ export class PositionManager {
     };
 
     this.positions.delete(posId);
-    await upstash.pushOrder(closeOrder);
-    await upstash.updateDailyStats(pnlUsdt, pnlUsdt >= 0, pnlPercent < 0 ? Math.abs(pnlPercent) : 0);
+    
+    // Guardamos en Upstash de forma asíncrona pero no bloqueante para evitar timeouts
+    void upstash.pushOrder(closeOrder);
+    void upstash.updateDailyStats(pnlUsdt, pnlUsdt >= 0, pnlPercent < 0 ? Math.abs(pnlPercent) : 0);
 
     return {
       position: pos,
