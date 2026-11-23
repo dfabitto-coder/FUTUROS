@@ -1505,7 +1505,7 @@ export class BotEngine {
       recentOrders,
     };
   }
-    if (savedWatchlist && savedWatchlist.length > 0) {
+  if (savedWatchlist && savedWatchlist.length > 0) {
       this.watchlist = savedWatchlist;
     }
     if (savedState) {
