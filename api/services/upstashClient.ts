@@ -1256,9 +1256,10 @@ export class UpstashRedisService {
     return updated;
   }
 
-  // 8. logs_recientes (500 entries, 3 days TTL, stored in local memory / /tmp to save Upstash command & storage quota)
+  // 8. logs_recientes 
+  // ✅ FIX: TTL puesto a 10 años para no perder diagnósticos históricos
   public async pushLog(entry: LogEntry): Promise<void> {
-    await this.lpush('logs_recientes', JSON.stringify(entry), 500, 86400 * 3);
+    await this.lpush('logs_recientes', JSON.stringify(entry), 500, 86400 * 365 * 10); // 10 años
   }
 
   public async getRecentLogs(limit = 200): Promise<LogEntry[]> {
@@ -1366,13 +1367,14 @@ export class UpstashRedisService {
         maxDrawdownPercent: nextDd.toFixed(2),
         startingBalanceUsdt: String(current.startingBalanceUsdt || startingBalanceUsdt),
       },
-      86400 * 90
+      86400 * 365 * 10
     );
   }
 
-  // 12. audit_log:<userId> (stored in local memory / /tmp to save Upstash quota)
+  // 12. audit_log:<userId> 
+  // ✅ FIX: TTL puesto a 10 años para mantener un registro de auditoría permanente
   public async pushAuditLog(entry: AuditEntry): Promise<void> {
-    await this.lpush(`audit_log:${entry.userId}`, JSON.stringify(entry), 300, 86400 * 30);
+    await this.lpush(`audit_log:${entry.userId}`, JSON.stringify(entry), 300, 86400 * 365 * 10); // 10 años
   }
 
   public async getAuditLogs(userId: string, limit = 200): Promise<AuditEntry[]> {
