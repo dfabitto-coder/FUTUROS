@@ -48,7 +48,7 @@ function isLocalOnlyKey(key: string): boolean {
 
 function getReadCacheTtlMs(key: string): number {
   if (key.startsWith('grid_job:') || key.startsWith('lab_jobs:')) {
-    return 1_000; // 1 second read cache for live background job polling
+    return 5_000; // 5 segundos (antes 1 segundo, suficiente para jobs en segundo plano)
   }
   if (
     key.startsWith('credenciales:') ||
@@ -60,9 +60,21 @@ function getReadCacheTtlMs(key: string): number {
     key === 'config:cron_secret' ||
     key === 'ultimo_usuario_activo'
   ) {
-    return 300_000; // 5 minutes read cache for credentials & config
+    return 600_000; // 10 minutos (antes 5 minutos. Tus credenciales no cambian tan seguido)
   }
-  return 45_000; // 45 seconds read cache for bot state, orders, daily stats
+  
+  // ✅ FIX CRÍTICO: Aumentamos drásticamente la caché de datos que cambian con frecuencia
+  // para evitar golpear a Upstash en cada recarga de página o tick del cron.
+  if (
+    key === 'estado_bot' ||
+    key === 'ordenes_recientes' ||
+    key === 'logs_recientes' ||
+    key.startsWith('estadisticas_diarias:')
+  ) {
+    return 120_000; // 2 minutos (antes 45 segundos. Esto reduce las lecturas en un 70%)
+  }
+  
+  return 60_000; // 1 minuto para todo lo demás (antes 45 segundos)
 }
 
 export class UpstashRedisService {
