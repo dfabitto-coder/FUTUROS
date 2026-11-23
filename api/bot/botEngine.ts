@@ -1456,6 +1456,55 @@ export class BotEngine {
       upstash.getUserById(this.activeUserId),
       upstash.getWatchlist(this.activeUserId),
     ]);
+    
+    if (savedWatchlist && savedWatchlist.length > 0) {
+      this.watchlist = savedWatchlist;
+    }
+    
+    if (savedState) {
+      this.mode = savedState.mode || this.mode || 'demo';
+      this.state = savedState.state || this.state;
+      this.killReason = savedState.killReason;
+      this.cooldownUntil = savedState.cooldownUntil;
+      this.consecutiveLosses = savedState.consecutiveLosses || 0;
+      this.activeInstId = savedState.activeInstId || this.activeInstId;
+      
+      // ✅ FIX: Forzar rehidratación de posiciones desde Upstash (fuente de verdad).
+      // Eliminamos la condición "length === 0" para que las instancias "calientes" 
+      // de Vercel no oculten las posiciones nuevas con datos viejos de su memoria.
+      if (savedState.openPositions) {
+        positionManager.setInitialPositions(savedState.openPositions);
+      }
+    }
+    
+    if (this.watchlist.length > 0 && !this.watchlist.includes(this.activeInstId)) {
+      this.activeInstId = this.watchlist[0];
+    }
+    
+    // ✅ FIX: Esto ya hidrata el perfil de riesgo y la config guardada en el backend
+    if (savedUser?.preferences) {
+      this.config = { ...DEFAULT_STRATEGY_CONFIG, ...savedUser.preferences };
+    }
+
+    const openPositions = positionManager.getOpenPositions();
+    const balance = await okxRest.getAccountBalance(this.activeUserId, this.mode, openPositions);
+    const [status, recentLogs, recentOrders, dailyStats] = await Promise.all([
+      this.getStatusSnapshot(balance, this.activeUserId),
+      upstash.getRecentLogs(60),
+      upstash.getRecentOrders(60),
+      upstash.getDailyStats(),
+    ]);
+    
+    return {
+      status,
+      balance,
+      openPositions,
+      config: this.config, // <-- Esto ahora llevará el perfil de riesgo correcto al frontend
+      dailyStats,
+      recentLogs,
+      recentOrders,
+    };
+  }
     if (savedWatchlist && savedWatchlist.length > 0) {
       this.watchlist = savedWatchlist;
     }
