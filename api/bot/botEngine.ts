@@ -1481,6 +1481,16 @@ export class BotEngine {
       this.config = { ...DEFAULT_STRATEGY_CONFIG, ...savedUser.preferences };
     }
 
+    // ✅ FIX DE RESCATE: Si no hay posiciones en memoria/Upstash, pero el bot debería tenerlas,
+    // forzamos una consulta directa a OKX para "rescatar" la verdad antes de mostrar la UI.
+    if (positionManager.getOpenPositions().length === 0 && (this.state === 'RUNNING' || this.state === 'PAUSED')) {
+      try {
+        await this.reconcilePositionsWithOkx(true);
+      } catch (err) {
+        console.warn('No se pudo rescatar posiciones de OKX en el snapshot:', err);
+      }
+    }
+
     const openPositions = positionManager.getOpenPositions();
     const balance = await okxRest.getAccountBalance(this.activeUserId, this.mode, openPositions);
     const [status, recentLogs, recentOrders, dailyStats] = await Promise.all([

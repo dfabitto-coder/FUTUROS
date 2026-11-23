@@ -755,19 +755,11 @@ export class UpstashRedisService {
     };
     const serialized = JSON.stringify(merged);
     const updatedAt = String(Date.now());
-    await this.hset('usuarios:global', {
-      preferences: serialized,
-      updatedAt,
-    });
-    await this.hset(
-      `usuarios:${userId}`,
-      {
-        preferences: serialized,
-        updatedAt,
-      },
-      undefined,
-      true
-    );
+    
+    // ✅ FIX: Guardamos en global y en el usuario específico, SIN saltar el remoto (quitamos el 'true')
+    await this.hset('usuarios:global', { preferences: serialized, updatedAt });
+    await this.hset(`usuarios:${userId}`, { preferences: serialized, updatedAt });
+    
     this.flushSnapshotSync();
     return merged;
   }
