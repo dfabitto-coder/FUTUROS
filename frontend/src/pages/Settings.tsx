@@ -93,17 +93,17 @@ export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLi
   // ---- Estado de UI (tabs + acordeones) ----
   const [activeTab, setActiveTab] = useState<SettingsTab>('operacion');
   const [open, setOpen] = useState<Record<string, boolean>>({
-    perfil: true,
-    limites: true,
-    entorno: false,
-    watchlist: false,
-    conexiones: true,
-    credenciales: false,
-    cuenta: false,
-    notificaciones: true,
-    tema: false,
-    cuota: false,
-    salud: false,
+    perfil: true,        // ✅ Abierto: para que veas el selector al entrar
+    limites: false,      // 🔒 Cerrado por defecto
+    entorno: false,      // 🔒 Cerrado por defecto
+    watchlist: false,    // 🔒 Cerrado por defecto
+    conexiones: false,   // 🔒 Cerrado por defecto
+    credenciales: false, // 🔒 Cerrado por defecto
+    cuenta: false,       // 🔒 Cerrado por defecto
+    notificaciones: false, // 🔒 Cerrado por defecto
+    tema: false,         // 🔒 Cerrado por defecto
+    cuota: false,        // 🔒 Cerrado por defecto
+    salud: false,        // 🔒 Cerrado por defecto
   });
   const toggle = (k: string) => setOpen((p) => ({ ...p, [k]: !p[k] }));
 
