@@ -239,8 +239,16 @@ export const SettingsPage: React.FC<Props> = ({
     e.preventDefault();
     setFeedback(null);
     try {
+      // 1. Guardamos en el backend
       const res = await botApi.updateConfig(riskForm);
+      
+      // 2. ✅ FIX CRÍTICO: Forzamos al formulario a usar los datos que acabamos de guardar
+      // Esto evita que la caché de 10 minutos de Upstash nos muestre los valores viejos
+      setRiskForm(res.config); 
+      
       setFeedback(res.message);
+      
+      // 3. Refrescamos el resto del dashboard (saldo, estado, etc.)
       await onRefresh();
     } catch (err) {
       setFeedback(`Error: ${(err as Error).message}`);

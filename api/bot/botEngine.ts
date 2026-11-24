@@ -1249,7 +1249,6 @@ export class BotEngine {
     partial: Partial<StrategyConfig>,
     sourceLabel = 'Actualización manual de parámetros'
   ): Promise<{ ok: boolean; config: StrategyConfig; message: string }> {
-    // CRITICAL RULE: Never switch activeStrategyId in the middle of an open position
     if (
       partial.activeStrategyId &&
       partial.activeStrategyId !== this.config.activeStrategyId &&
@@ -1258,11 +1257,11 @@ export class BotEngine {
       return {
         ok: false,
         config: this.config,
-        message:
-          'No se permite cambiar la estrategia activa mientras existan posiciones abiertas.',
+        message: 'No se permite cambiar la estrategia activa mientras existan posiciones abiertas.',
       };
     }
 
+    // Guardamos en Upstash y actualizamos la memoria local
     this.config = await upstash.updateUserStrategyConfig(userId, partial);
     okxWs.updateSubscriptions(this.mode, this.watchlist, this.config.executionTimeframe);
 
@@ -1277,7 +1276,7 @@ export class BotEngine {
 
     return {
       ok: true,
-      config: this.config,
+      config: this.config, // ✅ Esto es lo que el frontend necesita recibir
       message: 'Configuración de estrategia y riesgo actualizada en Upstash Redis.',
     };
   }
