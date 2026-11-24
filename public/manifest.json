@@ -1,31 +1,17 @@
 {
-  "id": "/",
-  "name": "BOT",
-  "short_name": "BOT",
-  "description": "Sistema de trading algorítmico determinista conectado a OKX.",
+  "name": "BOT 2",
+  "short_name": "BOT 2",
+  "description": "Trading Bot Autónomo OKX",
   "start_url": "/",
-  "scope": "/",
   "display": "standalone",
-  "theme_color": "#0f172a",
-  "background_color": "#0f172a",
+  "background_color": "#0B0F17",
+  "theme_color": "#0B0F17",
   "icons": [
     {
-      "src": "/pwa-192x192.png",
-      "sizes": "192x192",
+      "src": "/icon-512.png",
+      "sizes": "any",
       "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "/pwa-512x512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "/pwa-maskable-512x512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "maskable"
+      "purpose": "any maskable"
     }
   ]
 }
