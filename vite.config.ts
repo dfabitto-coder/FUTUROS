@@ -22,8 +22,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'BOT',
-          short_name: 'BOT',
+          name: 'BOT 2',
+          short_name: 'BOT 2',
           description: 'Sistema de trading algorítmico determinista conectado a OKX.',
           theme_color: '#0f172a',
           background_color: '#0f172a',
