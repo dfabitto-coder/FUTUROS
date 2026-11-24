@@ -13,42 +13,24 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         manifestFilename: 'manifest.json',
-        includeAssets: [
-          'icon.svg',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-        ],
+        includeAssets: ['icon-512.png'], // ✅ Solo incluimos tu archivo
         manifest: {
           id: '/',
           name: 'BOT 2',
           short_name: 'BOT 2',
           description: 'Sistema de trading algorítmico determinista conectado a OKX.',
-          theme_color: '#0f172a',
-          background_color: '#0f172a',
+          theme_color: '#0B0F17',
+          background_color: '#0B0F17',
           display: 'standalone',
           start_url: '/',
           scope: '/',
           icons: [
             {
-              src: '/pwa-192x192.png',
-              sizes: '192x192',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: '/pwa-512x512.png',
+              src: '/icon-512.png', // ✅ Apuntamos a tu único archivo
               sizes: '512x512',
               type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: '/pwa-maskable-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'maskable',
-            },
+              purpose: 'any maskable', // ✅ Sirve para todos los tamaños y modos
+            }
           ],
         },
         workbox: {
