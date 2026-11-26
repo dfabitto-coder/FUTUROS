@@ -530,37 +530,60 @@ export class UpstashRedisService {
     }
   }
 
-  public async hset(
-    key: string,
-    fields: Record<string, string>,
-    ttlSeconds?: number,
-    skipRemote = false
-  ): Promise<void> {
-    const now = Date.now();
-    const existing = this.checkExpiry(key);
-    const currentHash =
-      existing && existing.type === 'hash'
-        ? { ...(existing.value as Record<string, string>) }
-        : {};
-    for (const [k, v] of Object.entries(fields)) {
-      currentHash[k] = String(v);
-    }
-    const expiresAt = ttlSeconds ? now + ttlSeconds * 1000 : existing?.expiresAt;
-    this.memoryStore.set(key, { type: 'hash', value: currentHash, expiresAt, fetchedAt: now });
-    this.negativeCache.delete(key);
-    this.scheduleSnapshotSave();
+public async hset(
+  key: string,
+  fields: Record<string, string>,
+  ttlSeconds?: number,
+  skipRemote = false
+): Promise<void> {
+  const now = Date.now();
+  const existing = this.checkExpiry(key);
+  const currentHash =
+    existing && existing.type === 'hash'
+      ? { ...(existing.value as Record<string, string>) }
+      : {};
+  for (const [k, v] of Object.entries(fields)) {
+    currentHash[k] = String(v);
+  }
+  const expiresAt = ttlSeconds ? now + ttlSeconds * 1000 : existing?.expiresAt;
+  this.memoryStore.set(key, { type: 'hash', value: currentHash, expiresAt, fetchedAt: now });
+  this.negativeCache.delete(key);
+  this.scheduleSnapshotSave();
 
-    if (!skipRemote && this.isRemoteConfigured() && !isLocalOnlyKey(key)) {
-      const flat: string[] = [];
-      for (const [k, v] of Object.entries(fields)) {
-        flat.push(k, String(v));
+  if (!skipRemote && this.isRemoteConfigured() && !isLocalOnlyKey(key)) {
+    const flat: string[] = [];
+    for (const [k, v] of Object.entries(fields)) {
+      flat.push(k, String(v));
+    }
+    
+    // ✅ FIX: Reintentos con validación
+    let saved = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const result = await this.execRemote(['HSET', key, ...flat], attempt > 0);
+        if (result !== null && result !== undefined) {
+          saved = true;
+          break;
+        }
+      } catch (err) {
+        console.error(`[Upstash] hset failed for key ${key} (attempt ${attempt + 1}/3):`, err);
       }
-      await this.execRemote(['HSET', key, ...flat]);
-      if (ttlSeconds) {
-        await this.execRemote(['EXPIRE', key, ttlSeconds]);
+      
+      // Esperar antes de reintentar (exponential backoff)
+      if (attempt < 2) {
+        await new Promise(resolve => setTimeout(resolve, Math.pow(2, attempt) * 100));
       }
+    }
+    
+    if (!saved) {
+      console.error(`[Upstash] CRITICAL: Failed to save ${key} to remote after 3 attempts. Data only in RAM.`);
+    }
+    
+    if (ttlSeconds && saved) {
+      await this.execRemote(['EXPIRE', key, ttlSeconds]);
     }
   }
+}
 
   public async hgetall(key: string): Promise<Record<string, string> | null> {
     const entry = this.checkExpiry(key);
