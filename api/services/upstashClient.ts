@@ -48,7 +48,7 @@ function isLocalOnlyKey(key: string): boolean {
 
 function getReadCacheTtlMs(key: string): number {
   if (key.startsWith('grid_job:') || key.startsWith('lab_jobs:')) {
-    return 5_000; // 5 segundos (antes 1 segundo, suficiente para jobs en segundo plano)
+    return 5_000;
   }
   if (
     key.startsWith('credenciales:') ||
@@ -60,21 +60,17 @@ function getReadCacheTtlMs(key: string): number {
     key === 'config:cron_secret' ||
     key === 'ultimo_usuario_activo'
   ) {
-    return 600_000; // 10 minutos (antes 5 minutos. Tus credenciales no cambian tan seguido)
+    return 600_000;
   }
-  
-  // ✅ FIX CRÍTICO: Aumentamos drásticamente la caché de datos que cambian con frecuencia
-  // para evitar golpear a Upstash en cada recarga de página o tick del cron.
   if (
     key === 'estado_bot' ||
     key === 'ordenes_recientes' ||
     key === 'logs_recientes' ||
     key.startsWith('estadisticas_diarias:')
   ) {
-    return 120_000; // 2 minutos (antes 45 segundos. Esto reduce las lecturas en un 70%)
+    return 120_000;
   }
-  
-  return 60_000; // 1 minuto para todo lo demás (antes 45 segundos)
+  return 60_000;
 }
 
 export class UpstashRedisService {
@@ -170,18 +166,13 @@ export class UpstashRedisService {
     for (const filePath of CANDIDATE_SNAPSHOT_FILES) {
       try {
         fs.writeFileSync(filePath, serialized, 'utf8');
-        break; // Stop once written to primary or /tmp fallback
+        break;
       } catch {
         // Try next path (e.g. /tmp on Vercel Serverless)
       }
     }
   }
 
-  /**
-   * Exports all encrypted credentials & core settings into a single AES-256-GCM server-encrypted vault token.
-   * Because it is encrypted with the server's ENCRYPTION_MASTER_KEY, the client can never read plaintext secrets,
-   * while allowing Vercel Serverless instances to restore credentials on page reload even when Upstash quota is exhausted.
-   */
   public exportEncryptedServerVault(userId = 'usr_admin_default'): string {
     const getHashMemory = (k: string): Record<string, string> | null => {
       const entry = this.checkExpiry(k);
@@ -244,10 +235,6 @@ export class UpstashRedisService {
     return `v1.${Buffer.from(encrypted, 'utf8').toString('base64url')}`;
   }
 
-  /**
-   * Hydrates in-memory store from the AES-256-GCM server-encrypted vault token (from cookie or x-bot-vault header).
-   * Guarantees zero data loss across page reloads and Vercel Serverless cold starts even when Upstash is out of quota.
-   */
   public hydrateFromEncryptedServerVault(vaultToken?: string | null): void {
     if (!vaultToken || !vaultToken.startsWith('v1.')) return;
     try {
@@ -376,7 +363,6 @@ export class UpstashRedisService {
             res.status === 429 ||
             /max.*request.*limit|maxmemory|OOM|quota|exceeded/i.test(errMsg)
           ) {
-            // Activate 5-minute circuit breaker so we stop hammering Upstash and use Server Vault + RAM
             this.quotaExceededUntil = Date.now() + 5 * 60_000;
             this.lastQuotaError = errMsg;
             return null;
@@ -399,10 +385,6 @@ export class UpstashRedisService {
     return null;
   }
 
-  /**
-   * Deletes bulky volatile keys from remote Upstash Redis (logs_recientes, velas_cache:*)
-   * to free up storage space while preserving all credentials and bot settings.
-   */
   public async purgeVolatileKeysFromRemote(): Promise<{
     ok: boolean;
     deletedCount: number;
@@ -443,11 +425,17 @@ export class UpstashRedisService {
     };
   }
 
+  // ✅ FIX: ping() corregido - eliminado el bloque duplicado
   public async ping(): Promise<{ ok: boolean; mode: 'upstash_remote' | 'upstash_embedded'; latencyMs: number }> {
     const start = Date.now();
     if (this.isRemoteConfigured() && !this.isQuotaExceeded()) {
       const res = await this.execRemote(['PING']);
       if (res === 'PONG') {
+        if (this.lastQuotaError !== null) {
+          console.log('[Upstash] Quota recovered, syncing critical keys...');
+          await this.syncCriticalKeysToRemote();
+          this.lastQuotaError = null;
+        }
         return {
           ok: true,
           mode: 'upstash_remote',
@@ -480,7 +468,6 @@ export class UpstashRedisService {
     return Boolean(entry.fetchedAt && Date.now() - entry.fetchedAt < ttl);
   }
 
-  // Generic Redis Primitives (String, Hash, List + TTL)
   public async set(key: string, value: string, ttlSeconds?: number): Promise<void> {
     const now = Date.now();
     const expiresAt = ttlSeconds ? now + ttlSeconds * 1000 : undefined;
@@ -530,60 +517,59 @@ export class UpstashRedisService {
     }
   }
 
-public async hset(
-  key: string,
-  fields: Record<string, string>,
-  ttlSeconds?: number,
-  skipRemote = false
-): Promise<void> {
-  const now = Date.now();
-  const existing = this.checkExpiry(key);
-  const currentHash =
-    existing && existing.type === 'hash'
-      ? { ...(existing.value as Record<string, string>) }
-      : {};
-  for (const [k, v] of Object.entries(fields)) {
-    currentHash[k] = String(v);
-  }
-  const expiresAt = ttlSeconds ? now + ttlSeconds * 1000 : existing?.expiresAt;
-  this.memoryStore.set(key, { type: 'hash', value: currentHash, expiresAt, fetchedAt: now });
-  this.negativeCache.delete(key);
-  this.scheduleSnapshotSave();
-
-  if (!skipRemote && this.isRemoteConfigured() && !isLocalOnlyKey(key)) {
-    const flat: string[] = [];
+  // ✅ FIX: hset con reintentos y validación
+  public async hset(
+    key: string,
+    fields: Record<string, string>,
+    ttlSeconds?: number,
+    skipRemote = false
+  ): Promise<void> {
+    const now = Date.now();
+    const existing = this.checkExpiry(key);
+    const currentHash =
+      existing && existing.type === 'hash'
+        ? { ...(existing.value as Record<string, string>) }
+        : {};
     for (const [k, v] of Object.entries(fields)) {
-      flat.push(k, String(v));
+      currentHash[k] = String(v);
     }
-    
-    // ✅ FIX: Reintentos con validación
-    let saved = false;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const result = await this.execRemote(['HSET', key, ...flat], attempt > 0);
-        if (result !== null && result !== undefined) {
-          saved = true;
-          break;
+    const expiresAt = ttlSeconds ? now + ttlSeconds * 1000 : existing?.expiresAt;
+    this.memoryStore.set(key, { type: 'hash', value: currentHash, expiresAt, fetchedAt: now });
+    this.negativeCache.delete(key);
+    this.scheduleSnapshotSave();
+
+    if (!skipRemote && this.isRemoteConfigured() && !isLocalOnlyKey(key)) {
+      const flat: string[] = [];
+      for (const [k, v] of Object.entries(fields)) {
+        flat.push(k, String(v));
+      }
+
+      let saved = false;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const result = await this.execRemote(['HSET', key, ...flat], attempt > 0);
+          if (result !== null && result !== undefined) {
+            saved = true;
+            break;
+          }
+        } catch (err) {
+          console.error(`[Upstash] hset failed for key ${key} (attempt ${attempt + 1}/3):`, err);
         }
-      } catch (err) {
-        console.error(`[Upstash] hset failed for key ${key} (attempt ${attempt + 1}/3):`, err);
+
+        if (attempt < 2) {
+          await new Promise(resolve => setTimeout(resolve, Math.pow(2, attempt) * 100));
+        }
       }
-      
-      // Esperar antes de reintentar (exponential backoff)
-      if (attempt < 2) {
-        await new Promise(resolve => setTimeout(resolve, Math.pow(2, attempt) * 100));
+
+      if (!saved) {
+        console.error(`[Upstash] CRITICAL: Failed to save ${key} to remote after 3 attempts. Data only in RAM.`);
       }
-    }
-    
-    if (!saved) {
-      console.error(`[Upstash] CRITICAL: Failed to save ${key} to remote after 3 attempts. Data only in RAM.`);
-    }
-    
-    if (ttlSeconds && saved) {
-      await this.execRemote(['EXPIRE', key, ttlSeconds]);
+
+      if (ttlSeconds && saved) {
+        await this.execRemote(['EXPIRE', key, ttlSeconds]);
+      }
     }
   }
-}
 
   public async hgetall(key: string): Promise<Record<string, string> | null> {
     const entry = this.checkExpiry(key);
@@ -614,7 +600,6 @@ public async hset(
       }
 
       if (remoteResult) {
-        // Never overwrite a newer local/vault hash with an older remote Upstash hash
         if (entry && entry.type === 'hash' && entry.value) {
           const localHash = entry.value as Record<string, string>;
           const localTs = Number(localHash.updatedAt || 0);
@@ -702,10 +687,9 @@ public async hset(
   }
 
   // ============================================================================
-  // DOMAIN KEYS REQUIRED BY SPECIFICATION
+  // DOMAIN KEYS
   // ============================================================================
 
-  // 1. sesiones:<sessionId> (TTL de sesión)
   public async saveSession(sessionId: string, data: { userId: string; email: string; createdAt: number }, ttlSeconds = 86400 * 30): Promise<void> {
     await this.set(`sesiones:${sessionId}`, JSON.stringify(data), ttlSeconds);
     this.flushSnapshotSync();
@@ -726,7 +710,6 @@ public async hset(
     this.flushSnapshotSync();
   }
 
-  // 2. usuarios:<userId> (hash: email, hash contraseña, preferencias)
   public async saveUser(userId: string, email: string, passwordHash: string, preferences: StrategyConfig = DEFAULT_STRATEGY_CONFIG): Promise<void> {
     const existingGlobal = await this.hgetall('usuarios:global');
     const existingUser = await this.hgetall(`usuarios:${userId}`);
@@ -790,16 +773,14 @@ public async hset(
     };
     const serialized = JSON.stringify(merged);
     const updatedAt = String(Date.now());
-    
-    // ✅ FIX: Guardamos en global y en el usuario específico, SIN saltar el remoto (quitamos el 'true')
+
     await this.hset('usuarios:global', { preferences: serialized, updatedAt });
     await this.hset(`usuarios:${userId}`, { preferences: serialized, updatedAt });
-    
+
     this.flushSnapshotSync();
     return merged;
   }
 
-  // 3. credenciales:<userId>:<mode> (hash cifrado AES-256-GCM: API Key, Secret, Passphrase de OKX)
   public async saveOkxCredentials(
     userId: string,
     mode: TradingMode,
@@ -813,7 +794,6 @@ public async hset(
       passphraseEnc: encryptSecret(passphrase.trim()),
       updatedAt: String(Date.now()),
     };
-    // Update local memory across all aliases immediately, and send minimal commands to remote Upstash
     await this.hset(`credenciales:global:${mode}`, payload);
     await this.hset(`credenciales:${userId}:${mode}`, payload);
     if (userId !== 'usr_admin_default') {
@@ -832,7 +812,6 @@ public async hset(
       `credenciales:usr_admin_default:${mode}`,
     ];
 
-    // 1. Fast path: check in-memory store first (0 remote Upstash commands!)
     for (const key of candidateKeys) {
       const entry = this.checkExpiry(key);
       if (entry && entry.type === 'hash' && entry.value) {
@@ -848,7 +827,6 @@ public async hset(
       }
     }
 
-    // 2. Remote path: query canonical keys from Upstash (cached via hgetall TTL)
     for (const key of candidateKeys) {
       const hash = await this.hgetall(key);
       if (hash && hash.apiKeyEnc && hash.secretKeyEnc && hash.passphraseEnc) {
@@ -856,7 +834,6 @@ public async hset(
         const secretKey = decryptSecret(hash.secretKeyEnc).trim();
         const passphrase = decryptSecret(hash.passphraseEnc).trim();
         if (apiKey && secretKey && passphrase) {
-          // Mirror in local RAM for all aliases so future reads cost 0 remote commands
           await this.hset(`credenciales:global:${mode}`, hash, undefined, true);
           await this.hset(`credenciales:${userId}:${mode}`, hash, undefined, true);
           await this.hset(`credenciales:usr_admin_default:${mode}`, hash, undefined, true);
@@ -865,7 +842,6 @@ public async hset(
       }
     }
 
-    // 3. Check environment fallback if user configured keys in Vercel env vars
     if (
       mode === 'demo' &&
       process.env.OKX_DEMO_API_KEY &&
@@ -950,7 +926,6 @@ public async hset(
     };
   }
 
-  // 4. telegram:<userId> (hash cifrado AES-256-GCM: Bot Token, Chat ID, preferencias de eventos)
   public async saveTelegramConfig(
     userId: string,
     botToken: string,
@@ -1081,7 +1056,6 @@ public async hset(
     return this.getDecryptedTelegramConfig(userId);
   }
 
-  // 5. estado_bot (hash: state, lastTransition, lastActivation, mode, openPositions, kill switch counters, etc.)
   public async saveBotState(data: {
     state: BotState;
     mode: TradingMode;
@@ -1176,7 +1150,6 @@ public async hset(
     };
   }
 
-  // 6. watchlist:<userId> (lista de instIds)
   public async getWatchlist(userId: string): Promise<string[]> {
     const validPairsSet = new Set(Object.keys(SECTOR_MAP));
     const filterValid = (items: string[]): string[] =>
@@ -1236,7 +1209,6 @@ public async hset(
     return this.saveWatchlist(userId, instIds);
   }
 
-  // 7. propuestas:<userId> (lista de propuestas de parámetros/estrategia)
   public async getProposals(userId: string): Promise<StrategyProposal[]> {
     let rawList = await this.lrange('propuestas:global', 0, 99);
     if (!rawList || rawList.length === 0) {
@@ -1283,10 +1255,8 @@ public async hset(
     return updated;
   }
 
-  // 8. logs_recientes 
-  // ✅ FIX: TTL puesto a 10 años para no perder diagnósticos históricos
   public async pushLog(entry: LogEntry): Promise<void> {
-    await this.lpush('logs_recientes', JSON.stringify(entry), 500, 86400 * 365 * 10); // 10 años
+    await this.lpush('logs_recientes', JSON.stringify(entry), 500, 86400 * 365 * 10);
   }
 
   public async getRecentLogs(limit = 200): Promise<LogEntry[]> {
@@ -1302,10 +1272,8 @@ public async hset(
     return out;
   }
 
-  // 9. ordenes_recientes (lista con TTL, últimas 500 órdenes)
-  // ✅ FIX: TTL puesto a 10 años = sin expiración práctica (las órdenes se guardan para siempre)
   public async pushOrder(order: OrderRecord): Promise<void> {
-    await this.lpush('ordenes_recientes', JSON.stringify(order), 500, 86400 * 365 * 10); // 10 años
+    await this.lpush('ordenes_recientes', JSON.stringify(order), 500, 86400 * 365 * 10);
   }
 
   public async getRecentOrders(limit = 200): Promise<OrderRecord[]> {
@@ -1321,7 +1289,6 @@ public async hset(
     return out;
   }
 
-  // 10. velas_cache:<instId>:<timeframe> (stored locally in RAM / /tmp to prevent exhausting Upstash storage)
   public async cacheCandles(instId: string, timeframe: string, candles: Candle[]): Promise<void> {
     try {
       const json = JSON.stringify(candles);
@@ -1344,7 +1311,6 @@ public async hset(
     }
   }
 
-  // 11. estadisticas_diarias:<fecha> (hash: P&L, trades, drawdown)
   public getTodayDateKey(): string {
     return new Date().toISOString().slice(0, 10);
   }
@@ -1398,10 +1364,8 @@ public async hset(
     );
   }
 
-  // 12. audit_log:<userId> 
-  // ✅ FIX: TTL puesto a 10 años para mantener un registro de auditoría permanente
   public async pushAuditLog(entry: AuditEntry): Promise<void> {
-    await this.lpush(`audit_log:${entry.userId}`, JSON.stringify(entry), 300, 86400 * 365 * 10); // 10 años
+    await this.lpush(`audit_log:${entry.userId}`, JSON.stringify(entry), 300, 86400 * 365 * 10);
   }
 
   public async getAuditLogs(userId: string, limit = 200): Promise<AuditEntry[]> {
@@ -1417,7 +1381,6 @@ public async hset(
     return out;
   }
 
-  // 13. lab_jobs:<jobId> (estado y progreso de trabajos asíncronos de Walk-Forward)
   public async saveLabJob(job: LabJobRecord, ttlSeconds = 300): Promise<void> {
     const effectiveTtl = Math.max(300, ttlSeconds);
     await this.set(`lab_jobs:${job.jobId}`, JSON.stringify(job), effectiveTtl);
@@ -1435,7 +1398,6 @@ public async hset(
     }
   }
 
-  // 14. grid_job:<jobId> (estado, progreso combinación por combinación y resultado del Grid Search asíncrono con TTL de 300s)
   public async saveGridJob(jobId: string, data: GridJobData, ttlSeconds = 300): Promise<void> {
     const effectiveTtl = Math.max(300, ttlSeconds);
     await this.set(`grid_job:${jobId}`, JSON.stringify(data), effectiveTtl);
@@ -1451,6 +1413,73 @@ public async hset(
     } catch {
       return null;
     }
+  }
+
+  /**
+   * CRITICAL: When Upstash quota recovers, re-sync all critical keys from local memory to remote.
+   * This ensures no data loss during quota outages.
+   */
+  public async syncCriticalKeysToRemote(): Promise<{ synced: number; failed: number }> {
+    if (!this.isRemoteConfigured() || this.isQuotaExceeded()) {
+      return { synced: 0, failed: 0 };
+    }
+
+    const criticalKeys = [
+      'usuarios:global',
+      'credenciales:global:demo',
+      'credenciales:global:live',
+      'telegram:global',
+      'watchlist:global',
+      'estado_bot',
+      'config:cron_secret',
+    ];
+
+    let synced = 0;
+    let failed = 0;
+
+    for (const key of criticalKeys) {
+      const entry = this.checkExpiry(key);
+      if (!entry) continue;
+
+      try {
+        if (entry.type === 'hash' && entry.value) {
+          const hash = entry.value as Record<string, string>;
+          const flat: string[] = [];
+          for (const [k, v] of Object.entries(hash)) {
+            flat.push(k, String(v));
+          }
+          const result = await this.execRemote(['HSET', key, ...flat], true);
+          if (result !== null && result !== undefined) {
+            synced++;
+          } else {
+            failed++;
+          }
+        } else if (entry.type === 'list' && Array.isArray(entry.value)) {
+          const items = entry.value as string[];
+          await this.execRemote(['DEL', key], true);
+          if (items.length > 0) {
+            const result = await this.execRemote(['RPUSH', key, ...items], true);
+            if (result !== null && result !== undefined) {
+              synced++;
+            } else {
+              failed++;
+            }
+          }
+        }
+      } catch (err) {
+        console.error(`[Upstash] Failed to sync key ${key}:`, err);
+        failed++;
+      }
+    }
+
+    if (synced > 0) {
+      console.log(`[Upstash] ✅ Synced ${synced} critical keys to remote after quota recovery`);
+    }
+    if (failed > 0) {
+      console.error(`[Upstash] ❌ Failed to sync ${failed} critical keys`);
+    }
+
+    return { synced, failed };
   }
 }
 
@@ -1477,4 +1506,3 @@ export interface LabJobRecord {
 }
 
 export const upstash = new UpstashRedisService();
-
