@@ -224,6 +224,8 @@ export class BotEngine {
     timestamp: number;
   }> {
     // 1. Rehydrate state, user preferences, watchlist, and Kill Switch counters from Upstash Redis
+    const prevExecTf = this.config.executionTimeframe || '5m';
+    const prevConfTf = this.config.confirmationTimeframe || '1H';
     const [user, freshWatchlist, saved] = await Promise.all([
       upstash.getUserById(this.activeUserId, true),
       upstash.getWatchlist(this.activeUserId, true),
@@ -231,6 +233,11 @@ export class BotEngine {
     ]);
     if (user?.preferences) {
       this.config = { ...DEFAULT_STRATEGY_CONFIG, ...user.preferences };
+      const nextExecTf = this.config.executionTimeframe || '5m';
+      const nextConfTf = this.config.confirmationTimeframe || '1H';
+      if (prevExecTf !== nextExecTf || prevConfTf !== nextConfTf) {
+        strategyEngine.invalidateCandleCache();
+      }
     }
     this.watchlist = freshWatchlist;
     if (this.watchlist.length > 0 && !this.watchlist.includes(this.activeInstId)) {
@@ -328,27 +335,49 @@ export class BotEngine {
     let traded = false;
     const actionDetails: string[] = [];
 
-    // 2. Fetch latest closed candles and evaluate positions + strategy signals
+    // 2. Backfill historical candles for pairs with <50 closed candles (max 3 OKX calls/tick), then poll & evaluate
     if (this.state === 'RUNNING' || this.state === 'PAUSED') {
-      const latestCandles = await okxWs.pollLatestCandlesOnce(
-        this.watchlist,
-        this.config.executionTimeframe || '5m'
-      );
+      const execTf = this.config.executionTimeframe || '5m';
+      const confTf = this.config.confirmationTimeframe || '1H';
+
+      const backfillRes = await strategyEngine.backfillWatchlistCandles({
+        watchlist: this.watchlist,
+        executionTimeframe: execTf,
+        config: this.config,
+        maxCalls: 3,
+        onLog: async (msg) => {
+          await this.log('INFO', 'StrategyEngine', msg);
+        },
+      });
+      const deferredSet = new Set(backfillRes.deferredPairs);
+      const pollablePairs = this.watchlist.filter((id) => !deferredSet.has(id));
+      const latestCandles =
+        pollablePairs.length > 0
+          ? await okxWs.pollLatestCandlesOnce(pollablePairs, execTf)
+          : new Map<string, Candle>();
 
       for (const instId of this.watchlist) {
         await this.log('INFO', 'CronTick', `Evaluando ${instId}...`);
 
-        const candles = await strategyEngine.ensurePairInitialized(
-          instId,
-          this.config.executionTimeframe || '5m',
-          this.config.confirmationTimeframe || '1H'
-        );
+        const isDeferred = deferredSet.has(instId);
+        const candles = await strategyEngine.ensurePairInitialized(instId, execTf, confTf, {
+          skipExecOkxFetchIfInsufficient: isDeferred,
+          config: this.config,
+        });
         const latestCandle =
           latestCandles.get(instId) ||
           (candles.length > 0 ? candles[candles.length - 1] : null);
 
         if (!latestCandle) {
-          await this.log('INFO', 'CronTick', `${instId}: HOLD (razón: Sin velas disponibles)`);
+          await this.log(
+            'INFO',
+            'CronTick',
+            `${instId}: HOLD (razón: ${
+              isDeferred
+                ? 'Esperando siguiente tick para completar relleno de velas históricas (límite 3 llamadas/tick)'
+                : 'Sin velas disponibles'
+            })`
+          );
           continue;
         }
 
@@ -396,7 +425,12 @@ export class BotEngine {
 
         // 3. Evaluate entry/exit strategy signals on closed candle when RUNNING (defer persistState to end of tick)
         if (this.state === 'RUNNING') {
-          const evalRes = await this.evaluateAndExecuteOnClosedCandle(instId, latestCandle.ts, true);
+          const evalRes = await this.evaluateAndExecuteOnClosedCandle(
+            instId,
+            latestCandle.ts,
+            true,
+            isDeferred
+          );
           const decision = evalRes.executed ? 'TRADE' : 'HOLD';
           await this.log('INFO', 'CronTick', `${instId}: ${decision} (razón: ${evalRes.message})`);
           if (evalRes.executed) {
@@ -684,7 +718,8 @@ export class BotEngine {
   public async evaluateAndExecuteOnClosedCandle(
     instId: string,
     candleTs = Date.now(),
-    skipPersist = false
+    skipPersist = false,
+    skipOkxBackfill = false
   ): Promise<{ executed: boolean; message: string; order?: OrderRecord }> {
     const balance = await okxRest.getAccountBalance(
       this.activeUserId,
@@ -735,6 +770,7 @@ export class BotEngine {
       config: this.config,
       openPositionForPair: openPosForPair,
       balanceUsdt: balance.availEqUsdt,
+      skipOkxBackfill,
     });
 
     if (signal.action === 'CLOSE_OPPOSITE' && openPosForPair) {

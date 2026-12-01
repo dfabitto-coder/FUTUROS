@@ -22,6 +22,18 @@ function getRefreshIntervalForTf(tf: string): number {
   );
 }
 
+export interface PairIndicatorSnapshot {
+  timeframe: string;
+  ema20: number;
+  ema50: number;
+  rsi: number;
+  emaFast: number;
+  emaSlow: number;
+  rsiPeriod: number;
+  closedCount: number;
+  updatedAt: number;
+}
+
 /**
  * StrategyEngine maintains rolling candle series for each watched instrument,
  * computes real-time indicator overlays (EMA20, EMA50, RSI14) for the UI chart,
@@ -36,9 +48,67 @@ export class StrategyEngine {
   private htfLastFetchTsByPair: Map<string, number> = new Map();
   private lastTradeTsByPair: Map<string, number> = new Map();
   private lastSignalByPair: Map<string, StrategySignalOutput> = new Map();
+  private indicatorsByPair: Map<string, PairIndicatorSnapshot> = new Map();
 
   public getCandlesMap(): Map<string, Candle[]> {
     return this.candlesByPair;
+  }
+
+  public getLatestIndicators(instId: string): PairIndicatorSnapshot | null {
+    return this.indicatorsByPair.get(instId) || null;
+  }
+
+  public recalculateIndicators(
+    instId: string,
+    config?: Partial<StrategyConfig>,
+    timeframeOverride?: string
+  ): PairIndicatorSnapshot | null {
+    const candles = this.candlesByPair.get(instId) || [];
+    if (candles.length === 0) {
+      this.indicatorsByPair.delete(instId);
+      return null;
+    }
+
+    const closed = candles.filter((c) => c.confirm);
+    const series = closed.length > 0 ? closed : candles;
+    const closes = series.map((c) => c.c);
+    const rsiPeriod = config?.rsiPeriod || 14;
+    const emaFastPeriod = config?.emaFast || 20;
+    const emaSlowPeriod = config?.emaSlow || 50;
+
+    const ema20Arr = calculateEMA(closes, 20);
+    const ema50Arr = calculateEMA(closes, 50);
+    const emaFastArr = emaFastPeriod === 20 ? ema20Arr : calculateEMA(closes, emaFastPeriod);
+    const emaSlowArr = emaSlowPeriod === 50 ? ema50Arr : calculateEMA(closes, emaSlowPeriod);
+    const rsiArr = calculateRSI(closes, rsiPeriod);
+
+    const lastClose = closes[closes.length - 1];
+    const snapshot: PairIndicatorSnapshot = {
+      timeframe:
+        timeframeOverride ||
+        this.execTimeframeByPair.get(instId) ||
+        config?.executionTimeframe ||
+        '5m',
+      ema20: Number((ema20Arr[ema20Arr.length - 1] ?? lastClose).toFixed(6)),
+      ema50: Number((ema50Arr[ema50Arr.length - 1] ?? lastClose).toFixed(6)),
+      rsi: Number((rsiArr[rsiArr.length - 1] ?? 50).toFixed(2)),
+      emaFast: Number((emaFastArr[emaFastArr.length - 1] ?? lastClose).toFixed(6)),
+      emaSlow: Number((emaSlowArr[emaSlowArr.length - 1] ?? lastClose).toFixed(6)),
+      rsiPeriod,
+      closedCount: closed.length,
+      updatedAt: Date.now(),
+    };
+
+    this.indicatorsByPair.set(instId, snapshot);
+
+    if (
+      closed.length >= 50 &&
+      this.lastSignalByPair.get(instId)?.reason?.includes('Historial insuficiente')
+    ) {
+      this.lastSignalByPair.delete(instId);
+    }
+
+    return snapshot;
   }
 
   public invalidateCandleCache(instId?: string): void {
@@ -50,6 +120,8 @@ export class StrategyEngine {
       this.htfTimeframeByPair.delete(instId);
       this.htfLastFetchTsByPair.delete(instId);
       this.lastSignalByPair.delete(instId);
+      this.indicatorsByPair.delete(instId);
+      okxRest.invalidateCandleCache(instId);
       return;
     }
     this.candlesByPair.clear();
@@ -59,6 +131,88 @@ export class StrategyEngine {
     this.htfTimeframeByPair.clear();
     this.htfLastFetchTsByPair.clear();
     this.lastSignalByPair.clear();
+    this.indicatorsByPair.clear();
+    okxRest.invalidateCandleCache();
+  }
+
+  /**
+   * Executes at the start of each cron tick BEFORE evaluating pairs.
+   * For any pair in the watchlist with < 50 closed candles in the active executionTimeframe
+   * (checking RAM and Upstash `velas_cache:{instId}:{timeframe}`), fetches 100 candles from OKX,
+   * caches them in Upstash, and recalculates EMA20, EMA50, and RSI.
+   * Capped at `maxCalls` (default 3) OKX requests per tick to protect API limits.
+   */
+  public async backfillWatchlistCandles(params: {
+    watchlist: string[];
+    executionTimeframe: string;
+    config?: StrategyConfig;
+    maxCalls?: number;
+    onLog?: (message: string) => Promise<void> | void;
+  }): Promise<{ backfilledPairs: string[]; deferredPairs: string[]; callsMade: number }> {
+    const maxCalls = Math.max(1, params.maxCalls ?? 3);
+    const backfilledPairs: string[] = [];
+    const deferredPairs: string[] = [];
+    let callsMade = 0;
+
+    for (const instId of params.watchlist) {
+      const hasMatchingTf = this.execTimeframeByPair.get(instId) === params.executionTimeframe;
+      const memCandles = hasMatchingTf ? this.candlesByPair.get(instId) || [] : [];
+      let closedCount = memCandles.filter((c) => c.confirm).length;
+
+      if (closedCount >= 50) {
+        const existingInd = this.indicatorsByPair.get(instId);
+        if (!existingInd || existingInd.timeframe !== params.executionTimeframe) {
+          this.recalculateIndicators(instId, params.config, params.executionTimeframe);
+        }
+        continue;
+      }
+
+      // Check Upstash velas_cache:{instId}:{timeframe} before making an OKX call
+      const upstashCached = await upstash.getCachedCandles(instId, params.executionTimeframe);
+      if (upstashCached && upstashCached.length > 0) {
+        const upstashClosedCount = upstashCached.filter((c) => c.confirm).length;
+        if (upstashClosedCount >= 50) {
+          this.candlesByPair.set(instId, upstashCached);
+          this.execTimeframeByPair.set(instId, params.executionTimeframe);
+          this.execLastFetchTsByPair.set(instId, Date.now());
+          this.recalculateIndicators(instId, params.config, params.executionTimeframe);
+          continue;
+        }
+        if (upstashClosedCount > closedCount) {
+          closedCount = upstashClosedCount;
+          this.candlesByPair.set(instId, upstashCached);
+          this.execTimeframeByPair.set(instId, params.executionTimeframe);
+        }
+      }
+
+      if (callsMade >= maxCalls) {
+        deferredPairs.push(instId);
+        continue;
+      }
+
+      callsMade += 1;
+      await params.onLog?.(
+        `📥 Cargando 100 velas históricas para ${instId} en ${params.executionTimeframe} (tenía solo ${closedCount})`
+      );
+
+      const fetched = await okxRest.getCandles(
+        instId,
+        params.executionTimeframe,
+        100,
+        false,
+        true
+      );
+      if (fetched.length > 0) {
+        this.candlesByPair.set(instId, fetched);
+        this.execTimeframeByPair.set(instId, params.executionTimeframe);
+        this.execLastFetchTsByPair.set(instId, Date.now());
+        await upstash.cacheCandles(instId, params.executionTimeframe, fetched);
+        this.recalculateIndicators(instId, params.config, params.executionTimeframe);
+        backfilledPairs.push(instId);
+      }
+    }
+
+    return { backfilledPairs, deferredPairs, callsMade };
   }
 
   public async getTrendCandles(
@@ -97,37 +251,76 @@ export class StrategyEngine {
   public async ensurePairInitialized(
     instId: string,
     executionTf: string,
-    confirmationTf: string
+    confirmationTf: string,
+    options?: {
+      skipExecOkxFetchIfInsufficient?: boolean;
+      config?: StrategyConfig;
+    }
   ): Promise<Candle[]> {
     const prevExecTf = this.execTimeframeByPair.get(instId);
     if (prevExecTf && prevExecTf !== executionTf) {
       this.candlesByPair.delete(instId);
       this.execLastFetchTsByPair.delete(instId);
+      this.indicatorsByPair.delete(instId);
     }
     let execCandles = this.candlesByPair.get(instId);
+    let closedExecCount = execCandles ? execCandles.filter((c) => c.confirm).length : 0;
+
+    // Hydrate from Upstash velas_cache:{instId}:{executionTf} when RAM has < 50 closed candles
+    if (!execCandles || closedExecCount < 50 || prevExecTf !== executionTf) {
+      const cachedExec = await upstash.getCachedCandles(instId, executionTf);
+      if (cachedExec && cachedExec.length > 0) {
+        const cachedClosedCount = cachedExec.filter((c) => c.confirm).length;
+        if (cachedClosedCount > closedExecCount) {
+          execCandles = cachedExec;
+          closedExecCount = cachedClosedCount;
+          this.candlesByPair.set(instId, execCandles);
+          this.execTimeframeByPair.set(instId, executionTf);
+          this.execLastFetchTsByPair.set(instId, Date.now());
+          this.recalculateIndicators(instId, options?.config, executionTf);
+        }
+      }
+    }
+
     const lastExecFetch = this.execLastFetchTsByPair.get(instId) || 0;
     const execRefreshMs = getRefreshIntervalForTf(executionTf); // 2 min for 15m, 1h for 4H/1D
+    const needsHistory = closedExecCount < 50;
     const execStale =
       !execCandles ||
-      execCandles.length < 60 ||
+      needsHistory ||
       prevExecTf !== executionTf ||
       Date.now() - lastExecFetch >= execRefreshMs;
 
     if (execStale) {
-      const fetchedExec = await okxRest.getCandles(instId, executionTf, 140, false);
-      if (fetchedExec.length > 0) {
-        execCandles = fetchedExec;
-        this.candlesByPair.set(instId, execCandles);
-        this.execTimeframeByPair.set(instId, executionTf);
-        this.execLastFetchTsByPair.set(instId, Date.now());
-        await upstash.cacheCandles(instId, executionTf, execCandles);
-      } else {
+      if (needsHistory && options?.skipExecOkxFetchIfInsufficient) {
         execCandles = execCandles || [];
+      } else {
+        const fetchedExec = await okxRest.getCandles(instId, executionTf, 100, false, needsHistory);
+        if (fetchedExec.length > 0) {
+          execCandles = fetchedExec;
+          this.candlesByPair.set(instId, execCandles);
+          this.execTimeframeByPair.set(instId, executionTf);
+          this.execLastFetchTsByPair.set(instId, Date.now());
+          await upstash.cacheCandles(instId, executionTf, execCandles);
+          this.recalculateIndicators(instId, options?.config, executionTf);
+        } else {
+          execCandles = execCandles || [];
+        }
       }
     }
 
     let htfCandles = this.htfCandlesByPair.get(instId);
     const prevHtfTf = this.htfTimeframeByPair.get(instId);
+    if (!htfCandles || htfCandles.length < 55 || prevHtfTf !== confirmationTf) {
+      const cachedHtf = await upstash.getCachedCandles(instId, confirmationTf);
+      if (cachedHtf && cachedHtf.length >= 55) {
+        htfCandles = cachedHtf;
+        this.htfCandlesByPair.set(instId, htfCandles);
+        this.htfTimeframeByPair.set(instId, confirmationTf);
+        this.htfLastFetchTsByPair.set(instId, Date.now());
+      }
+    }
+
     const lastHtfFetch = this.htfLastFetchTsByPair.get(instId) || 0;
     const htfRefreshMs = getRefreshIntervalForTf(confirmationTf); // 1 hour for 4H/1D
     const htfStale =
@@ -136,7 +329,7 @@ export class StrategyEngine {
       prevHtfTf !== confirmationTf ||
       Date.now() - lastHtfFetch >= htfRefreshMs;
 
-    if (htfStale) {
+    if (htfStale && !options?.skipExecOkxFetchIfInsufficient) {
       const fetchedHtf = await okxRest.getCandles(instId, confirmationTf, 200, false);
       if (fetchedHtf.length > 0) {
         htfCandles = fetchedHtf;
@@ -175,6 +368,9 @@ export class StrategyEngine {
 
     const trimmed = list.sort((a, b) => a.ts - b.ts).slice(-250);
     this.candlesByPair.set(instId, trimmed);
+    if (isNewClosedCandle) {
+      this.recalculateIndicators(instId);
+    }
     return { isNewClosedCandle, latestCandles: trimmed };
   }
 
@@ -183,15 +379,20 @@ export class StrategyEngine {
     config: StrategyConfig;
     openPositionForPair?: Position | null;
     balanceUsdt: number;
+    skipOkxBackfill?: boolean;
   }): Promise<StrategySignalOutput> {
-    const { instId, config, openPositionForPair, balanceUsdt } = params;
+    const { instId, config, openPositionForPair, balanceUsdt, skipOkxBackfill } = params;
     const executionTf = config.executionTimeframe || '5m';
     const confirmationTf = config.confirmationTimeframe || '1H';
 
     const executionCandles = await this.ensurePairInitialized(
       instId,
       executionTf,
-      confirmationTf
+      confirmationTf,
+      {
+        skipExecOkxFetchIfInsufficient: skipOkxBackfill,
+        config,
+      }
     );
     const confirmationCandles = this.htfCandlesByPair.get(instId) || [];
     const [fundingInfo, instrument, swapTickers] = await Promise.all([
@@ -251,7 +452,8 @@ export class StrategyEngine {
     const candles = await this.ensurePairInitialized(
       instId,
       executionTf,
-      confirmationTf
+      confirmationTf,
+      { config }
     );
     const closes = candles.map((c) => c.c);
     const emaFast = calculateEMA(closes, config.emaFast);

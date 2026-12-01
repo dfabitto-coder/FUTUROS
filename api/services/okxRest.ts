@@ -113,6 +113,19 @@ export class OkxRestClient {
     this.accountBalanceCache.clear();
   }
 
+  public invalidateCandleCache(instId?: string): void {
+    if (instId) {
+      const prefix = `${instId}:`;
+      for (const key of this.candlesMemoryCache.keys()) {
+        if (key.startsWith(prefix)) {
+          this.candlesMemoryCache.delete(key);
+        }
+      }
+      return;
+    }
+    this.candlesMemoryCache.clear();
+  }
+
   /**
    * Builds HTTP headers for OKX v5 private endpoints.
    * CRITICAL RULE:
@@ -522,12 +535,18 @@ export class OkxRestClient {
     instId: string,
     bar = '15m',
     limit = 120,
-    allowSyntheticFallback = false
+    allowSyntheticFallback = false,
+    forceRefresh = false
   ): Promise<Candle[]> {
     const memKey = `${instId}:${bar}`;
     const memCached = this.candlesMemoryCache.get(memKey);
     const cacheTtlMs = this.getCandleCacheTtlMs(bar);
-    if (memCached && memCached.candles.length >= Math.min(limit, 5) && Date.now() - memCached.ts < cacheTtlMs) {
+    if (
+      !forceRefresh &&
+      memCached &&
+      memCached.candles.length >= limit &&
+      Date.now() - memCached.ts < cacheTtlMs
+    ) {
       return memCached.candles.slice(-limit);
     }
 
@@ -555,10 +574,18 @@ export class OkxRestClient {
               confirm: row[8] === '1',
             }))
             .sort((a, b) => a.ts - b.ts);
-          const existingLen = memCached?.candles.length || 0;
-          if (parsed.length >= existingLen) {
-            this.candlesMemoryCache.set(memKey, { candles: parsed, ts: Date.now() });
+
+          const mergedMap = new Map<number, Candle>();
+          for (const existing of memCached?.candles || []) {
+            mergedMap.set(existing.ts, existing);
           }
+          for (const fresh of parsed) {
+            mergedMap.set(fresh.ts, fresh);
+          }
+          const merged = Array.from(mergedMap.values())
+            .sort((a, b) => a.ts - b.ts)
+            .slice(-250);
+          this.candlesMemoryCache.set(memKey, { candles: merged, ts: Date.now() });
           return parsed;
         }
       }
