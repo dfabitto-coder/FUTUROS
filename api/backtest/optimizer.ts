@@ -59,7 +59,7 @@ export async function runGridSearch(params: {
   proposal: StrategyProposal | null;
 }> {
   const { userId, instId, baseConfig, ranges, onProgress, shouldAbort } = params;
-  const targetTimeframe = params.timeframe || baseConfig.executionTimeframe;
+  const targetTimeframe = params.timeframe || baseConfig.executionTimeframe || '5m';
 
   const emaFastValues = ranges?.emaFastValues || [12, 20];
   const emaSlowValues = ranges?.emaSlowValues || [35, 50];

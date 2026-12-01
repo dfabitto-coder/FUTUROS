@@ -39,9 +39,13 @@ export interface StrategyConfig {
   rsiPeriod: number;
   rsiLongMax: number;
   rsiShortMin: number;
-  executionTimeframe: SupportedTimeframe;
-  confirmationTimeframe: '15m' | '1H' | '4H' | '1D';
+  executionTimeframe?: SupportedTimeframe;
+  confirmationTimeframe?: '15m' | '1H' | '4H' | '1D';
   trendTimeframe?: '15m' | '1H' | '4H' | '1D';
+  rsiBuyThreshold?: number;
+  rsiSellThreshold?: number;
+  minVolumeUsdt?: number;
+  minEmaDistancePercent?: number;
   autoAdjustRiskProfile?: boolean;
   enableMultiTimeframeFilter: boolean;
   enableFundingRateFilter: boolean;

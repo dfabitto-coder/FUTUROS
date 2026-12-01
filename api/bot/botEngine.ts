@@ -45,6 +45,15 @@ import { riskGuard } from './riskGuard.js';
 import { riskManager } from './riskManager.js';
 import { killSwitchMonitor } from './killSwitch.js';
 
+const TIMEFRAME_MINUTES: Record<string, number> = {
+  '1m': 1,
+  '5m': 5,
+  '15m': 15,
+  '1H': 60,
+  '4H': 240,
+  '1D': 1440,
+};
+
 export class BotEngine {
   private io: SocketIOServer | null = null;
   private state: BotState = 'STOPPED';
@@ -164,7 +173,7 @@ export class BotEngine {
     okxWs.on('candle', ({ instId, candle }: { instId: string; timeframe: string; candle: Candle }) => {
       void this.onCandleTick(instId, candle);
     });
-    okxWs.start(this.mode, this.watchlist, this.config.executionTimeframe);
+    okxWs.start(this.mode, this.watchlist, this.config.executionTimeframe || '5m');
 
     await this.persistState();
 
@@ -176,8 +185,8 @@ export class BotEngine {
           this.watchlist.map((pair) =>
             strategyEngine.ensurePairInitialized(
               pair,
-              this.config.executionTimeframe,
-              this.config.confirmationTimeframe
+              this.config.executionTimeframe || '5m',
+              this.config.confirmationTimeframe || '1H'
             )
           )
         );
@@ -321,7 +330,7 @@ export class BotEngine {
     if (this.state === 'RUNNING' || this.state === 'PAUSED') {
       const latestCandles = await okxWs.pollLatestCandlesOnce(
         this.watchlist,
-        this.config.executionTimeframe
+        this.config.executionTimeframe || '5m'
       );
 
       for (const instId of this.watchlist) {
@@ -329,8 +338,8 @@ export class BotEngine {
 
         const candles = await strategyEngine.ensurePairInitialized(
           instId,
-          this.config.executionTimeframe,
-          this.config.confirmationTimeframe
+          this.config.executionTimeframe || '5m',
+          this.config.confirmationTimeframe || '1H'
         );
         const latestCandle =
           latestCandles.get(instId) ||
@@ -899,8 +908,8 @@ export class BotEngine {
 
     const candles = await strategyEngine.ensurePairInitialized(
       params.instId,
-      this.config.executionTimeframe,
-      this.config.confirmationTimeframe
+      this.config.executionTimeframe || '5m',
+      this.config.confirmationTimeframe || '1H'
     );
     const currentPrice = candles[candles.length - 1]?.c || 91400;
     const balance = await okxRest.getAccountBalance(
@@ -1264,7 +1273,11 @@ export class BotEngine {
 
     this.mode = targetMode;
     this.lastTransitionTs = Date.now();
-    okxWs.updateSubscriptions(this.mode, this.watchlist, this.config.executionTimeframe);
+    okxWs.updateSubscriptions(
+      this.mode,
+      this.watchlist,
+      this.config.executionTimeframe || '5m'
+    );
 
     await this.recordAudit(
       userId,
@@ -1309,19 +1322,114 @@ export class BotEngine {
       };
     }
 
+    const prevExecTf = this.config.executionTimeframe || '5m';
+    const prevConfTf = this.config.confirmationTimeframe || '1H';
+    const nextExecTf = partial.executionTimeframe ?? prevExecTf;
+    const nextConfTf = partial.confirmationTimeframe ?? prevConfTf;
+
+    const execMinutes = TIMEFRAME_MINUTES[nextExecTf];
+    const confMinutes = TIMEFRAME_MINUTES[nextConfTf];
+    if (!execMinutes || !confMinutes || confMinutes < execMinutes) {
+      return {
+        ok: false,
+        config: this.config,
+        message: `El timeframe de confirmación (${nextConfTf}) debe ser mayor o igual al de ejecución (${nextExecTf}).`,
+      };
+    }
+
+    const nextRsiBuy = Number(
+      partial.rsiBuyThreshold ??
+        partial.rsiShortMin ??
+        this.config.rsiBuyThreshold ??
+        this.config.rsiShortMin ??
+        30
+    );
+    const nextRsiSell = Number(
+      partial.rsiSellThreshold ??
+        partial.rsiLongMax ??
+        this.config.rsiSellThreshold ??
+        this.config.rsiLongMax ??
+        70
+    );
+    if (
+      !Number.isFinite(nextRsiBuy) ||
+      !Number.isFinite(nextRsiSell) ||
+      nextRsiBuy < 1 ||
+      nextRsiSell > 99 ||
+      nextRsiBuy >= nextRsiSell
+    ) {
+      return {
+        ok: false,
+        config: this.config,
+        message:
+          'El RSI de compra (sobreventa) debe ser estrictamente menor que el RSI de venta (sobrecompra) entre 1 y 99.',
+      };
+    }
+
+    const nextMinVolume =
+      partial.minVolumeUsdt !== undefined ? Number(partial.minVolumeUsdt) : undefined;
+    if (nextMinVolume !== undefined && (!Number.isFinite(nextMinVolume) || nextMinVolume < 0)) {
+      return {
+        ok: false,
+        config: this.config,
+        message: 'El volumen mínimo 24h (USDT) debe ser un número mayor o igual a 0.',
+      };
+    }
+
+    const nextMinEmaDist =
+      partial.minEmaDistancePercent !== undefined
+        ? Number(partial.minEmaDistancePercent)
+        : undefined;
+    if (nextMinEmaDist !== undefined && (!Number.isFinite(nextMinEmaDist) || nextMinEmaDist < 0)) {
+      return {
+        ok: false,
+        config: this.config,
+        message: 'La distancia mínima EMA (%) debe ser un número mayor o igual a 0.',
+      };
+    }
+
+    const sanitizedPartial: Partial<StrategyConfig> = { ...partial };
+    if (partial.rsiBuyThreshold !== undefined) {
+      sanitizedPartial.rsiBuyThreshold = nextRsiBuy;
+      if (partial.rsiShortMin === undefined) sanitizedPartial.rsiShortMin = nextRsiBuy;
+    }
+    if (partial.rsiSellThreshold !== undefined) {
+      sanitizedPartial.rsiSellThreshold = nextRsiSell;
+      if (partial.rsiLongMax === undefined) sanitizedPartial.rsiLongMax = nextRsiSell;
+    }
+    if (nextMinVolume !== undefined) {
+      sanitizedPartial.minVolumeUsdt = nextMinVolume;
+    }
+    if (nextMinEmaDist !== undefined) {
+      sanitizedPartial.minEmaDistancePercent = nextMinEmaDist;
+    }
+
     // Guardamos en Upstash y actualizamos la memoria local
-    this.config = await upstash.updateUserStrategyConfig(userId, partial);
-    okxWs.updateSubscriptions(this.mode, this.watchlist, this.config.executionTimeframe);
+    this.config = await upstash.updateUserStrategyConfig(userId, sanitizedPartial);
+    const timeframeChanged = nextExecTf !== prevExecTf || nextConfTf !== prevConfTf;
+    if (timeframeChanged) {
+      strategyEngine.invalidateCandleCache();
+      await this.log(
+        'INFO',
+        'StrategyEngine',
+        `Caché de velas invalidada por cambio de timeframe (${prevExecTf}/${prevConfTf} -> ${nextExecTf}/${nextConfTf}).`
+      );
+    }
+    okxWs.updateSubscriptions(
+      this.mode,
+      this.watchlist,
+      this.config.executionTimeframe || '5m'
+    );
 
     await this.recordAudit(
       userId,
       userEmail,
       'STRATEGY_CONFIG_UPDATE',
-      `${sourceLabel}: ${JSON.stringify(partial)}`
+      `${sourceLabel}: ${JSON.stringify(sanitizedPartial)}`
     );
     await this.log('INFO', 'StrategyConfig', `${sourceLabel} aplicada por ${userEmail}.`);
 
-    if (partial.autoAdjustRiskProfile === true) {
+    if (sanitizedPartial.autoAdjustRiskProfile === true) {
       await this.autoAdjustRiskProfile(true);
     }
 
@@ -2378,7 +2486,11 @@ export class BotEngine {
       this.activeInstId = this.watchlist[0];
     }
 
-    okxWs.updateSubscriptions(this.mode, this.watchlist, this.config.executionTimeframe);
+    okxWs.updateSubscriptions(
+      this.mode,
+      this.watchlist,
+      this.config.executionTimeframe || '5m'
+    );
     await this.recordAudit(
       userId,
       userEmail,

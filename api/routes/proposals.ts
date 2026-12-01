@@ -43,7 +43,7 @@ proposalsRouter.post('/backtest', async (req: AuthenticatedRequest, res: Respons
       ...profileConfig,
       ...(customParams || {}),
     };
-    const targetTf = timeframe || mergedConfig.executionTimeframe;
+    const targetTf = timeframe || mergedConfig.executionTimeframe || '5m';
     const targetCount =
       candlesCount && candlesCount > 300 ? candlesCount : getCandlesCountFor30Days(targetTf);
 
@@ -80,7 +80,7 @@ proposalsRouter.post('/compare-profiles', async (req: AuthenticatedRequest, res:
     };
     const baseConfig = botEngine.getConfig();
     const targetInstId = instId || 'BTC-USDT-SWAP';
-    const targetTf = timeframe || baseConfig.executionTimeframe;
+    const targetTf = timeframe || baseConfig.executionTimeframe || '5m';
     const count =
       candlesCount && candlesCount > 300 ? candlesCount : getCandlesCountFor30Days(targetTf);
 
@@ -278,7 +278,7 @@ const handleGridSearchRequest = async (req: AuthenticatedRequest, res: Response)
     const report = await runGridSearch({
       userId,
       instId: targetInstId,
-      timeframe: timeframe || mergedConfig.executionTimeframe,
+      timeframe: timeframe || mergedConfig.executionTimeframe || '5m',
       candlesCount: Math.min(candlesCount || 1500, 1500),
       baseConfig: mergedConfig,
       ranges: { minTradesRequired: targetMinTrades },

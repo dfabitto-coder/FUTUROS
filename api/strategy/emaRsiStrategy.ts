@@ -20,6 +20,7 @@ export interface StrategyEvaluationInput {
   currentTimeMs: number;
   balanceUsdt: number;
   instrument: InstrumentInfo;
+  volume24hUsdt?: number;
 }
 
 export interface StrategySignalOutput {
@@ -48,6 +49,7 @@ export interface StrategySignalOutput {
     htfFilterOk: boolean;
     fundingFilterOk: boolean;
     atrFilterOk: boolean;
+    volumeFilterOk?: boolean;
   };
 }
 
@@ -69,7 +71,14 @@ export function evaluateStrategyOnClosedCandle(
     currentTimeMs,
     balanceUsdt,
     instrument,
+    volume24hUsdt,
   } = input;
+
+  const rsiBuyThreshold = config.rsiBuyThreshold ?? config.rsiShortMin ?? 30;
+  const rsiSellThreshold = config.rsiSellThreshold ?? config.rsiLongMax ?? 70;
+  const minEmaDistPercent = config.minEmaDistancePercent ?? 0.5;
+  const minVolumeUsdt = config.minVolumeUsdt ?? 50_000_000;
+  const confirmationTf = config.confirmationTimeframe || '1H';
 
   // Filter strictly for closed candles
   const closedCandles = executionCandles.filter((c) => c.confirm);
@@ -127,47 +136,53 @@ export function evaluateStrategyOnClosedCandle(
     const htfFast = calculateEMA(htfCloses, config.emaFast);
     const htfSlow = calculateEMA(htfCloses, config.emaSlow);
     const lastHtfIdx = htfCloses.length - 1;
-    if (htfFast[lastHtfIdx] > htfSlow[lastHtfIdx]) htfTrend = 'BULLISH';
-    else if (htfFast[lastHtfIdx] < htfSlow[lastHtfIdx]) htfTrend = 'BEARISH';
+    const htfFastVal = htfFast[lastHtfIdx];
+    const htfSlowVal = htfSlow[lastHtfIdx];
+    const htfSpreadPct =
+      htfSlowVal > 0 ? (Math.abs(htfFastVal - htfSlowVal) / htfSlowVal) * 100 : 0;
+    if (htfSpreadPct >= minEmaDistPercent) {
+      if (htfFastVal > htfSlowVal) htfTrend = 'BULLISH';
+      else if (htfFastVal < htfSlowVal) htfTrend = 'BEARISH';
+    }
   }
 
-  // Raw Signal Detection based on activeStrategyId
+  // Raw Signal Detection based on activeStrategyId using dynamic RSI thresholds from StrategyConfig
   let rawSignal: 'LONG' | 'SHORT' | 'NONE' = 'NONE';
   let signalName = '';
 
   if (config.activeStrategyId === 'ema_rsi') {
-    // LONG: EMA20 crosses ABOVE EMA50 on closed candle AND RSI(14) < 70
     const crossedAbove = emaFastPrev <= emaSlowPrev && emaFastCurr > emaSlowCurr;
-    // SHORT: EMA20 crosses BELOW EMA50 on closed candle AND RSI(14) > 30
     const crossedBelow = emaFastPrev >= emaSlowPrev && emaFastCurr < emaSlowCurr;
 
-    if (crossedAbove && rsiCurr < config.rsiLongMax) {
+    if (crossedAbove && rsiCurr < rsiSellThreshold) {
       rawSignal = 'LONG';
-      signalName = `Cruce alcista EMA(${config.emaFast}) > EMA(${config.emaSlow}) con RSI(${config.rsiPeriod})=${rsiCurr} < ${config.rsiLongMax}`;
-    } else if (crossedBelow && rsiCurr > config.rsiShortMin) {
+      signalName = `Cruce alcista EMA(${config.emaFast}) > EMA(${config.emaSlow}) con RSI(${config.rsiPeriod})=${rsiCurr} < ${rsiSellThreshold}`;
+    } else if (crossedBelow && rsiCurr > rsiBuyThreshold) {
       rawSignal = 'SHORT';
-      signalName = `Cruce bajista EMA(${config.emaFast}) < EMA(${config.emaSlow}) con RSI(${config.rsiPeriod})=${rsiCurr} > ${config.rsiShortMin}`;
+      signalName = `Cruce bajista EMA(${config.emaFast}) < EMA(${config.emaSlow}) con RSI(${config.rsiPeriod})=${rsiCurr} > ${rsiBuyThreshold}`;
     }
   } else if (config.activeStrategyId === 'bollinger_trend') {
     const bb = calculateBollingerBands(closes, 20, 2);
     const currBb = bb[idx];
     const prevBb = bb[prevIdx];
-    if (closes[prevIdx] <= prevBb.upper && currClose > currBb.upper && rsiCurr < 75) {
+    const bbLongMaxRsi = Math.min(90, rsiSellThreshold + 5);
+    const bbShortMinRsi = Math.max(10, rsiBuyThreshold - 5);
+    if (closes[prevIdx] <= prevBb.upper && currClose > currBb.upper && rsiCurr < bbLongMaxRsi) {
       rawSignal = 'LONG';
-      signalName = `Ruptura Banda Bollinger Superior (${currClose} > ${currBb.upper.toFixed(2)})`;
-    } else if (closes[prevIdx] >= prevBb.lower && currClose < currBb.lower && rsiCurr > 25) {
+      signalName = `Ruptura Banda Bollinger Superior (${currClose} > ${currBb.upper.toFixed(2)}, RSI=${rsiCurr} < ${bbLongMaxRsi})`;
+    } else if (closes[prevIdx] >= prevBb.lower && currClose < currBb.lower && rsiCurr > bbShortMinRsi) {
       rawSignal = 'SHORT';
-      signalName = `Ruptura Banda Bollinger Inferior (${currClose} < ${currBb.lower.toFixed(2)})`;
+      signalName = `Ruptura Banda Bollinger Inferior (${currClose} < ${currBb.lower.toFixed(2)}, RSI=${rsiCurr} > ${bbShortMinRsi})`;
     }
   } else if (config.activeStrategyId === 'mean_reversion') {
     const bb = calculateBollingerBands(closes, 20, 2);
     const currBb = bb[idx];
-    if (currClose < currBb.lower && rsiCurr < 32) {
+    if (currClose < currBb.lower && rsiCurr < rsiBuyThreshold) {
       rawSignal = 'LONG';
-      signalName = `Reversión a la media alcista: RSI=${rsiCurr} sobrevendido bajo BB inferior`;
-    } else if (currClose > currBb.upper && rsiCurr > 68) {
+      signalName = `Reversión a la media alcista: RSI=${rsiCurr} < ${rsiBuyThreshold} sobrevendido bajo BB inferior`;
+    } else if (currClose > currBb.upper && rsiCurr > rsiSellThreshold) {
       rawSignal = 'SHORT';
-      signalName = `Reversión a la media bajista: RSI=${rsiCurr} sobrecomprado sobre BB superior`;
+      signalName = `Reversión a la media bajista: RSI=${rsiCurr} > ${rsiSellThreshold} sobrecomprado sobre BB superior`;
     }
   }
 
@@ -296,7 +311,7 @@ export function evaluateStrategyOnClosedCandle(
   if (!htfFilterOk) {
     return {
       action: 'HOLD',
-      reason: `Señal ${rawSignal} rechazada por filtro Multi-Timeframe (${config.confirmationTimeframe} está en tendencia ${htfTrend})`,
+      reason: `Señal ${rawSignal} rechazada por filtro Multi-Timeframe (${confirmationTf} está en tendencia ${htfTrend})`,
       indicators: {
         emaFastCurr,
         emaFastPrev,
@@ -378,6 +393,40 @@ export function evaluateStrategyOnClosedCandle(
         htfFilterOk: true,
         fundingFilterOk: true,
         atrFilterOk: false,
+        volumeFilterOk: true,
+      },
+    };
+  }
+
+  // Mandatory Filter 5: 24h Minimum Volume (USDT)
+  const volumeFilterOk =
+    volume24hUsdt === undefined ||
+    volume24hUsdt <= 0 ||
+    minVolumeUsdt <= 0 ||
+    volume24hUsdt >= minVolumeUsdt;
+
+  if (!volumeFilterOk) {
+    return {
+      action: 'HOLD',
+      reason: `Señal ${rawSignal} rechazada por Volumen 24h insuficiente ($${((volume24hUsdt || 0) / 1_000_000).toFixed(1)}M < mínimo $${(minVolumeUsdt / 1_000_000).toFixed(1)}M USDT)`,
+      indicators: {
+        emaFastCurr,
+        emaFastPrev,
+        emaSlowCurr,
+        emaSlowPrev,
+        rsiCurr,
+        atrCurr,
+        atrPercentile,
+        htfTrend,
+        fundingRate,
+      },
+      filters: {
+        closedCandleOk: true,
+        cooldownOk: true,
+        htfFilterOk: true,
+        fundingFilterOk: true,
+        atrFilterOk: true,
+        volumeFilterOk: false,
       },
     };
   }
@@ -440,6 +489,7 @@ export function evaluateStrategyOnClosedCandle(
       htfFilterOk: true,
       fundingFilterOk: true,
       atrFilterOk: true,
+      volumeFilterOk: true,
     },
   };
 }

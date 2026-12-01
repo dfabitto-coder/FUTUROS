@@ -45,13 +45,14 @@ export class StrategyMetaController {
     }>;
     proposal: StrategyProposal;
   }> {
+    const execTf = baseConfig.executionTimeframe || '5m';
     const targetCandles = Math.min(
-      getCandlesCountFor30Days(baseConfig.executionTimeframe),
+      getCandlesCountFor30Days(execTf),
       1500
     );
     const { candles } = await loadOrDownloadHistoricalCandles(
       instId,
-      baseConfig.executionTimeframe,
+      execTf,
       targetCandles
     );
     const regimeAnalysis = detectMarketRegime(candles);
@@ -77,7 +78,7 @@ export class StrategyMetaController {
       };
       const result = await runBacktestSimulation({
         instId,
-        timeframe: baseConfig.executionTimeframe,
+        timeframe: execTf,
         config: testConfig,
         candlesOverride: candles,
       });
@@ -123,7 +124,7 @@ export class StrategyMetaController {
       createdAt: Date.now(),
       status: 'approved',
       instId,
-      timeframe: baseConfig.executionTimeframe,
+      timeframe: execTf,
       regime: regimeAnalysis.regime,
       recommendedStrategyId: winner.strategyId,
       proposedParams: {

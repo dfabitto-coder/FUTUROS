@@ -41,6 +41,26 @@ export class StrategyEngine {
     return this.candlesByPair;
   }
 
+  public invalidateCandleCache(instId?: string): void {
+    if (instId) {
+      this.candlesByPair.delete(instId);
+      this.execTimeframeByPair.delete(instId);
+      this.execLastFetchTsByPair.delete(instId);
+      this.htfCandlesByPair.delete(instId);
+      this.htfTimeframeByPair.delete(instId);
+      this.htfLastFetchTsByPair.delete(instId);
+      this.lastSignalByPair.delete(instId);
+      return;
+    }
+    this.candlesByPair.clear();
+    this.execTimeframeByPair.clear();
+    this.execLastFetchTsByPair.clear();
+    this.htfCandlesByPair.clear();
+    this.htfTimeframeByPair.clear();
+    this.htfLastFetchTsByPair.clear();
+    this.lastSignalByPair.clear();
+  }
+
   public async getTrendCandles(
     instId: string,
     trendTf = '4H',
@@ -79,8 +99,12 @@ export class StrategyEngine {
     executionTf: string,
     confirmationTf: string
   ): Promise<Candle[]> {
-    let execCandles = this.candlesByPair.get(instId);
     const prevExecTf = this.execTimeframeByPair.get(instId);
+    if (prevExecTf && prevExecTf !== executionTf) {
+      this.candlesByPair.delete(instId);
+      this.execLastFetchTsByPair.delete(instId);
+    }
+    let execCandles = this.candlesByPair.get(instId);
     const lastExecFetch = this.execLastFetchTsByPair.get(instId) || 0;
     const execRefreshMs = getRefreshIntervalForTf(executionTf); // 2 min for 15m, 1h for 4H/1D
     const execStale =
@@ -161,15 +185,21 @@ export class StrategyEngine {
     balanceUsdt: number;
   }): Promise<StrategySignalOutput> {
     const { instId, config, openPositionForPair, balanceUsdt } = params;
+    const executionTf = config.executionTimeframe || '5m';
+    const confirmationTf = config.confirmationTimeframe || '1H';
 
     const executionCandles = await this.ensurePairInitialized(
       instId,
-      config.executionTimeframe,
-      config.confirmationTimeframe
+      executionTf,
+      confirmationTf
     );
     const confirmationCandles = this.htfCandlesByPair.get(instId) || [];
-    const fundingInfo = await okxRest.getFundingRate(instId);
-    const instrument = await okxRest.getInstrumentInfo(instId);
+    const [fundingInfo, instrument, swapTickers] = await Promise.all([
+      okxRest.getFundingRate(instId),
+      okxRest.getInstrumentInfo(instId),
+      okxRest.getSwapTickers24h(),
+    ]);
+    const ticker24h = swapTickers.find((t) => t.instId === instId);
     const lastTradeTimestampMs = this.lastTradeTsByPair.get(instId) || 0;
 
     const output = evaluateStrategyOnClosedCandle({
@@ -183,6 +213,7 @@ export class StrategyEngine {
       currentTimeMs: Date.now(),
       balanceUsdt,
       instrument,
+      volume24hUsdt: ticker24h?.volUsdt24h,
     });
 
     this.lastSignalByPair.set(instId, output);
@@ -215,10 +246,12 @@ export class StrategyEngine {
     }>;
     lastSignal: StrategySignalOutput | null;
   }> {
+    const executionTf = config.executionTimeframe || '5m';
+    const confirmationTf = config.confirmationTimeframe || '1H';
     const candles = await this.ensurePairInitialized(
       instId,
-      config.executionTimeframe,
-      config.confirmationTimeframe
+      executionTf,
+      confirmationTf
     );
     const closes = candles.map((c) => c.c);
     const emaFast = calculateEMA(closes, config.emaFast);
@@ -240,7 +273,7 @@ export class StrategyEngine {
 
     return {
       instId,
-      timeframe: config.executionTimeframe,
+      timeframe: executionTf,
       regime,
       candles: enriched,
       lastSignal: this.lastSignalByPair.get(instId) || null,

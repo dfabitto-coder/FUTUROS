@@ -55,14 +55,15 @@ export async function runWalkForwardValidation(params: {
 }): Promise<WalkForwardReport> {
   const { userId, instId, baseConfig, inSampleRatio = 0.7, onProgress, shouldAbort } = params;
 
-  const targetCandles = getCandlesCountFor30Days(baseConfig.executionTimeframe);
+  const execTf = baseConfig.executionTimeframe || '5m';
+  const targetCandles = getCandlesCountFor30Days(execTf);
   await onProgress?.(
     10,
-    `Descargando historial de 30 días (${targetCandles} velas de ${baseConfig.executionTimeframe}) para ${instId}...`
+    `Descargando historial de 30 días (${targetCandles} velas de ${execTf}) para ${instId}...`
   );
   const { candles: allCandles } = await loadOrDownloadHistoricalCandles(
     instId,
-    baseConfig.executionTimeframe,
+    execTf,
     targetCandles
   );
   if (shouldAbort?.()) {
@@ -90,7 +91,7 @@ export async function runWalkForwardValidation(params: {
   let bestCombo = candidatePairs[0];
   let bestIsSim = await runBacktestSimulation({
     instId,
-    timeframe: baseConfig.executionTimeframe,
+    timeframe: execTf,
     config: {
       ...baseConfig,
       ...bestCombo,
@@ -113,7 +114,7 @@ export async function runWalkForwardValidation(params: {
     );
     const sim = await runBacktestSimulation({
       instId,
-      timeframe: baseConfig.executionTimeframe,
+      timeframe: execTf,
       config: {
         ...baseConfig,
         ...combo,
@@ -140,7 +141,7 @@ export async function runWalkForwardValidation(params: {
   // Validate on Out-of-Sample
   const oosSim = await runBacktestSimulation({
     instId,
-    timeframe: baseConfig.executionTimeframe,
+    timeframe: execTf,
     config: {
       ...baseConfig,
       ...bestCombo,
@@ -165,7 +166,7 @@ export async function runWalkForwardValidation(params: {
     createdAt: Date.now(),
     status: 'pending',
     instId,
-    timeframe: baseConfig.executionTimeframe,
+    timeframe: execTf,
     regime,
     proposedParams: bestCombo,
     metrics: {
@@ -189,7 +190,7 @@ export async function runWalkForwardValidation(params: {
 
   return {
     instId,
-    timeframe: baseConfig.executionTimeframe,
+    timeframe: execTf,
     inSampleCandles: inSampleCandles.length,
     outOfSampleCandles: outOfSampleCandles.length,
     bestParams: bestCombo,

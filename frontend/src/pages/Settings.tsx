@@ -48,6 +48,15 @@ const AVAILABLE_PAIRS = [
   { instId: 'PEPE-USDT-SWAP', sector: 'Memes' },
 ];
 
+const TIMEFRAME_MINUTES: Record<string, number> = {
+  '1m': 1,
+  '5m': 5,
+  '15m': 15,
+  '1H': 60,
+  '4H': 240,
+  '1D': 1440,
+};
+
 type SettingsTab = 'operacion' | 'cuentas' | 'notificaciones' | 'sistema';
 
 const TABS: Array<{ id: SettingsTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -99,6 +108,7 @@ export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLi
   const [open, setOpen] = useState<Record<string, boolean>>({
     perfil: true,        // ✅ Abierto: para que veas el selector al entrar
     limites: false,      // 🔒 Cerrado por defecto
+    avanzados: false,    // 🔒 Cerrado por defecto
     entorno: false,      // 🔒 Cerrado por defecto
     watchlist: false,    // 🔒 Cerrado por defecto
     conexiones: false,   // 🔒 Cerrado por defecto
@@ -146,6 +156,8 @@ export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLi
     okxWebSocket: { connected: boolean; endpoint: string; disconnectedSeconds: number };
   } | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [isErrorFeedback, setIsErrorFeedback] = useState(false);
+  const [savingAdvanced, setSavingAdvanced] = useState(false);
   const [analysisPair, setAnalysisPair] = useState<string>(status.activeInstId || 'BTC-USDT-SWAP');
   const [analyzingProfile, setAnalyzingProfile] = useState(false);
   const [applyingSuggested, setApplyingSuggested] = useState(false);
@@ -283,13 +295,82 @@ export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLi
   const handleSaveRiskLimits = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
+    setIsErrorFeedback(false);
     try {
       const res = await botApi.updateConfig(riskForm);
       setRiskForm(res.config); // ✅ FIX CRÍTICO: Evita que la caché muestre valores viejos
       setFeedback(res.message);
       await onRefresh();
     } catch (err) {
+      setIsErrorFeedback(true);
       setFeedback(`Error: ${(err as Error).message}`);
+    }
+  };
+
+  const handleSaveAdvancedParams = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    setIsErrorFeedback(false);
+
+    const execTf = riskForm.executionTimeframe || '5m';
+    const confTf = riskForm.confirmationTimeframe || '1H';
+    const rsiBuy = Number(riskForm.rsiBuyThreshold ?? riskForm.rsiShortMin ?? 30);
+    const rsiSell = Number(riskForm.rsiSellThreshold ?? riskForm.rsiLongMax ?? 70);
+    const minVolume = Number(riskForm.minVolumeUsdt ?? 50_000_000);
+    const minEmaDist = Number(riskForm.minEmaDistancePercent ?? 0.5);
+
+    if ((TIMEFRAME_MINUTES[confTf] || 60) < (TIMEFRAME_MINUTES[execTf] || 5)) {
+      setIsErrorFeedback(true);
+      setFeedback(
+        `Error: El Timeframe de Confirmación (${confTf}) debe ser mayor o igual al Timeframe de Ejecución (${execTf}).`
+      );
+      return;
+    }
+    if (
+      !Number.isFinite(rsiBuy) ||
+      !Number.isFinite(rsiSell) ||
+      rsiBuy < 1 ||
+      rsiSell > 99 ||
+      rsiBuy >= rsiSell
+    ) {
+      setIsErrorFeedback(true);
+      setFeedback(
+        'Error: El RSI para Compra (Sobreventa) debe ser menor que el RSI para Venta (Sobrecompra) y estar entre 1 y 99.'
+      );
+      return;
+    }
+    if (!Number.isFinite(minVolume) || minVolume < 0) {
+      setIsErrorFeedback(true);
+      setFeedback('Error: El Volumen Mínimo 24h (USDT) debe ser mayor o igual a 0.');
+      return;
+    }
+    if (!Number.isFinite(minEmaDist) || minEmaDist < 0) {
+      setIsErrorFeedback(true);
+      setFeedback('Error: La Distancia Mínima EMA (%) debe ser mayor o igual a 0.');
+      return;
+    }
+
+    setSavingAdvanced(true);
+    try {
+      const res = await botApi.updateConfig({
+        executionTimeframe: execTf,
+        confirmationTimeframe: confTf,
+        rsiBuyThreshold: rsiBuy,
+        rsiSellThreshold: rsiSell,
+        rsiShortMin: rsiBuy,
+        rsiLongMax: rsiSell,
+        minVolumeUsdt: minVolume,
+        minEmaDistancePercent: minEmaDist,
+      });
+      setRiskForm(res.config);
+      setIsErrorFeedback(false);
+      setFeedback('Parámetros avanzados de estrategia actualizados en Upstash Redis.');
+      await onRefresh();
+    } catch (err) {
+      setIsErrorFeedback(true);
+      setFeedback(`Error: ${(err as Error).message}`);
+    } finally {
+      setSavingAdvanced(false);
     }
   };
 
@@ -397,7 +478,13 @@ export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLi
   return (
     <div className="space-y-4 min-w-0">
       {feedback && (
-        <div className="rounded border border-emerald-500/40 bg-emerald-950/20 px-4 py-2.5 text-xs text-emerald-300 font-mono">
+        <div
+          className={`rounded border px-4 py-2.5 text-xs font-mono ${
+            isErrorFeedback || feedback.startsWith('Error')
+              ? 'border-red-500/50 bg-red-950/30 text-red-300'
+              : 'border-emerald-500/40 bg-emerald-950/20 text-emerald-300'
+          }`}
+        >
           {feedback}
         </div>
       )}
@@ -435,7 +522,7 @@ export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLi
                     Modo Auto-Ajuste de Riesgo
                   </span>
                   <span className="px-2 py-0.5 text-[10px] font-mono rounded border border-slate-700 bg-[#111827] text-slate-300">
-                    MTF: {config.executionTimeframe} / {config.trendTimeframe || '4H'}
+                    MTF: {config.executionTimeframe || '5m'} / {config.trendTimeframe || '4H'}
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-400">
@@ -570,6 +657,128 @@ export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLi
                   <input type="number" value={riskForm.maxConsecutiveLosses} onChange={(e) => setRiskForm({ ...riskForm, maxConsecutiveLosses: Number(e.target.value) })} className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100" /></div>
               </div>
               <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded transition-colors">Guardar Límites</button>
+            </Section>
+          </form>
+
+          <form onSubmit={handleSaveAdvancedParams}>
+            <Section
+              title="Parámetros Avanzados de Estrategia"
+              subtitle="Timeframes de ejecución/confirmación, umbrales RSI, volumen mínimo y distancia EMA"
+              icon={<Sliders className="h-4 w-4 text-sky-400" />}
+              open={open.avanzados}
+              onToggle={() => toggle('avanzados')}
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+                <div>
+                  <label className="block text-slate-400 mb-1">Timeframe de Ejecución</label>
+                  <select
+                    aria-label="Timeframe de Ejecución"
+                    value={riskForm.executionTimeframe || '5m'}
+                    onChange={(e) =>
+                      setRiskForm({
+                        ...riskForm,
+                        executionTimeframe: e.target.value as StrategyConfig['executionTimeframe'],
+                      })
+                    }
+                    className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
+                  >
+                    <option value="1m">1m</option>
+                    <option value="5m">5m</option>
+                    <option value="15m">15m</option>
+                    <option value="1H">1H</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-slate-400 mb-1">Timeframe de Confirmación</label>
+                  <select
+                    aria-label="Timeframe de Confirmación"
+                    value={riskForm.confirmationTimeframe || '1H'}
+                    onChange={(e) =>
+                      setRiskForm({
+                        ...riskForm,
+                        confirmationTimeframe: e.target.value as StrategyConfig['confirmationTimeframe'],
+                      })
+                    }
+                    className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
+                  >
+                    <option value="15m">15m</option>
+                    <option value="1H">1H</option>
+                    <option value="4H">4H</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-slate-400 mb-1">RSI para Compra (Sobreventa)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={98}
+                    step="1"
+                    value={riskForm.rsiBuyThreshold ?? riskForm.rsiShortMin ?? 30}
+                    onChange={(e) =>
+                      setRiskForm({ ...riskForm, rsiBuyThreshold: Number(e.target.value) })
+                    }
+                    className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-400 mb-1">RSI para Venta (Sobrecompra)</label>
+                  <input
+                    type="number"
+                    min={2}
+                    max={99}
+                    step="1"
+                    value={riskForm.rsiSellThreshold ?? riskForm.rsiLongMax ?? 70}
+                    onChange={(e) =>
+                      setRiskForm({ ...riskForm, rsiSellThreshold: Number(e.target.value) })
+                    }
+                    className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-400 mb-1">Volumen Mínimo 24h (USDT)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="1000000"
+                    value={riskForm.minVolumeUsdt ?? 50000000}
+                    onChange={(e) =>
+                      setRiskForm({ ...riskForm, minVolumeUsdt: Number(e.target.value) })
+                    }
+                    className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-400 mb-1">Distancia Mínima EMA (%)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.1"
+                    value={riskForm.minEmaDistancePercent ?? 0.5}
+                    onChange={(e) =>
+                      setRiskForm({ ...riskForm, minEmaDistancePercent: Number(e.target.value) })
+                    }
+                    className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <p className="text-[11px] text-slate-400">
+                  Al cambiar los timeframes se invalida la caché de velas para descargar la nueva serie inmediatamente.
+                </p>
+                <button
+                  type="submit"
+                  disabled={savingAdvanced}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 rounded transition-colors"
+                >
+                  {savingAdvanced ? 'Guardando...' : 'Guardar Parámetros Avanzados'}
+                </button>
+              </div>
             </Section>
           </form>
 

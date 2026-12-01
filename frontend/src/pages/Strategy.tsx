@@ -168,8 +168,8 @@ export const StrategyPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
           </h2>
           <p className="text-xs text-slate-400">
             Par activo: <span className="font-mono text-slate-200">{selectedPair}</span> · Timeframe
-            ejecución: <span className="font-mono text-slate-200">{config.executionTimeframe}</span> ·
-            Confirmación: <span className="font-mono text-slate-200">{config.confirmationTimeframe}</span> ·
+            ejecución: <span className="font-mono text-slate-200">{config.executionTimeframe || '5m'}</span> ·
+            Confirmación: <span className="font-mono text-slate-200">{config.confirmationTimeframe || '1H'}</span> ·
             Régimen detectado: <span className="font-mono text-emerald-400 font-bold">{regime}</span>
           </p>
         </div>
@@ -328,7 +328,7 @@ export const StrategyPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
               <strong className="text-emerald-400">{lastSignal.action}</strong> — {lastSignal.reason}
             </div>
             <div className="flex items-center gap-4 text-slate-400">
-              <span>Tendencia {config.confirmationTimeframe}: {lastSignal.indicators.htfTrend}</span>
+              <span>Tendencia {config.confirmationTimeframe || '1H'}: {lastSignal.indicators.htfTrend}</span>
               <span>Funding: {(lastSignal.indicators.fundingRate * 100).toFixed(4)}%</span>
               <span>ATR Percentil: {lastSignal.indicators.atrPercentile}%</span>
             </div>
@@ -478,7 +478,7 @@ export const StrategyPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
                 setFormConfig({ ...formConfig, enableMultiTimeframeFilter: e.target.checked })
               }
             />
-            <span>Filtro Multi-Timeframe ({formConfig.confirmationTimeframe})</span>
+            <span>Filtro Multi-Timeframe ({formConfig.confirmationTimeframe || '1H'})</span>
           </label>
 
           <label className="inline-flex items-center gap-2 cursor-pointer">

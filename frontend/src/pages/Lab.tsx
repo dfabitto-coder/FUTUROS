@@ -93,7 +93,7 @@ function formatLabError(err: unknown): string {
 export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
   const { status, config } = snapshot;
   const [selectedPair, setSelectedPair] = useState(status.activeInstId || 'BTC-USDT-SWAP');
-  const [timeframe, setTimeframe] = useState<string>(config.executionTimeframe);
+  const [timeframe, setTimeframe] = useState<string>(config.executionTimeframe || '5m');
   const [candlesCount, setCandlesCount] = useState(1500);
   const [selectedRiskProfile, setSelectedRiskProfile] = useState<RiskProfile>(
     resolveActiveRiskProfile(config)
