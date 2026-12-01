@@ -10,6 +10,7 @@ const DEFAULT_TELEGRAM_EVENTS = {
   healthCheckFail: false,
   dailySummary: false,
   strategyRecommendation: false,
+  watchlistReview: true,
   lifecycle: false,
 };
 
@@ -38,6 +39,9 @@ export const NotificationsPage: React.FC = () => {
     dailySummary: Boolean(raw?.dailySummary ?? DEFAULT_TELEGRAM_EVENTS.dailySummary),
     strategyRecommendation: Boolean(
       raw?.strategyRecommendation ?? DEFAULT_TELEGRAM_EVENTS.strategyRecommendation
+    ),
+    watchlistReview: Boolean(
+      raw?.watchlistReview ?? DEFAULT_TELEGRAM_EVENTS.watchlistReview
     ),
     lifecycle: Boolean(raw?.lifecycle ?? DEFAULT_TELEGRAM_EVENTS.lifecycle),
   });
@@ -173,6 +177,11 @@ export const NotificationsPage: React.FC = () => {
       key: 'strategyRecommendation',
       title: 'Recomendación del Meta-Controlador',
       desc: 'Aviso cuando el Meta-Controlador cambia automáticamente de estrategia.',
+    },
+    {
+      key: 'watchlistReview',
+      title: 'Revisión Semanal de Watchlist',
+      desc: 'Reporte dominical con rendimiento por par y sugerencias de reemplazo (sin cambios automáticos).',
     },
     {
       key: 'lifecycle',

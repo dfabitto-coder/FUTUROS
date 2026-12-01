@@ -13,6 +13,8 @@ import {
   StrategyProposal,
   TelegramEventPreferences,
   TradingMode,
+  WeeklyHealthCheckResult,
+  WatchlistReviewReport,
 } from '../types/index.js';
 import { DEFAULT_STRATEGY_CONFIG, DEFAULT_WATCHLIST, SECTOR_MAP } from '../config/strategy.config.js';
 import {
@@ -58,6 +60,8 @@ function getReadCacheTtlMs(key: string): number {
     key.startsWith('usuario_email:') ||
     key.startsWith('sesiones:') ||
     key.startsWith('watchlist:') ||
+    key.startsWith('health_check:') ||
+    key.startsWith('watchlist_review:') ||
     key === 'config:cron_secret' ||
     key === 'ultimo_usuario_activo'
   ) {
@@ -961,6 +965,7 @@ export class UpstashRedisService {
       strategyRecommendation: Boolean(
         events?.strategyRecommendation ?? existingCfg.events.strategyRecommendation
       ),
+      watchlistReview: Boolean(events?.watchlistReview ?? existingCfg.events.watchlistReview),
       lifecycle: Boolean(events?.lifecycle ?? existingCfg.events.lifecycle),
     };
 
@@ -992,6 +997,7 @@ export class UpstashRedisService {
       healthCheckFail: false,
       dailySummary: false,
       strategyRecommendation: false,
+      watchlistReview: true,
       lifecycle: false,
     };
 
@@ -1022,6 +1028,7 @@ export class UpstashRedisService {
           strategyRecommendation: Boolean(
             parsed.strategyRecommendation ?? defaultEvents.strategyRecommendation
           ),
+          watchlistReview: Boolean(parsed.watchlistReview ?? defaultEvents.watchlistReview),
           lifecycle: Boolean(parsed.lifecycle ?? defaultEvents.lifecycle),
         };
       } catch {
@@ -1298,11 +1305,16 @@ export class UpstashRedisService {
     return out;
   }
 
-  public async cacheCandles(instId: string, timeframe: string, candles: Candle[]): Promise<void> {
+  public async cacheCandles(
+    instId: string,
+    timeframe: string,
+    candles: Candle[],
+    ttlSeconds = 900
+  ): Promise<void> {
     try {
       const json = JSON.stringify(candles);
       const compressed = zlib.gzipSync(Buffer.from(json, 'utf8')).toString('base64');
-      await this.replaceList(`velas_cache:${instId}:${timeframe}`, [compressed], 900, true);
+      await this.replaceList(`velas_cache:${instId}:${timeframe}`, [compressed], ttlSeconds, true);
     } catch {
       // ignore compression error
     }
@@ -1422,6 +1434,84 @@ export class UpstashRedisService {
     } catch {
       return null;
     }
+  }
+
+  public async getHealthCheckLastRun(): Promise<{ ts: number; iso: string | null }> {
+    const raw = await this.get('health_check:ultima_ejecucion');
+    if (!raw) {
+      return { ts: 0, iso: null };
+    }
+    const numeric = Number(raw);
+    if (Number.isFinite(numeric) && numeric > 0) {
+      return { ts: numeric, iso: new Date(numeric).toISOString() };
+    }
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return { ts: parsed, iso: raw };
+    }
+    return { ts: 0, iso: null };
+  }
+
+  public async saveHealthCheckResult(
+    entry: WeeklyHealthCheckResult
+  ): Promise<WeeklyHealthCheckResult[]> {
+    const ttl1Year = 86400 * 365;
+    await this.set('health_check:ultima_ejecucion', entry.executedAtIso, ttl1Year);
+    await this.lpush('health_check:historial', JSON.stringify(entry), 8, ttl1Year);
+    this.flushSnapshotSync();
+    return this.getHealthCheckHistory();
+  }
+
+  public async getHealthCheckHistory(): Promise<WeeklyHealthCheckResult[]> {
+    const raw = await this.lrange('health_check:historial', 0, 7);
+    const out: WeeklyHealthCheckResult[] = [];
+    for (const item of raw) {
+      try {
+        out.push(JSON.parse(item) as WeeklyHealthCheckResult);
+      } catch {
+        // skip corrupted record
+      }
+    }
+    return out;
+  }
+
+  public async getWatchlistReviewLastRun(): Promise<{ ts: number; iso: string | null }> {
+    const raw = await this.get('watchlist_review:ultima_ejecucion');
+    if (!raw) {
+      return { ts: 0, iso: null };
+    }
+    const numeric = Number(raw);
+    if (Number.isFinite(numeric) && numeric > 0) {
+      return { ts: numeric, iso: new Date(numeric).toISOString() };
+    }
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return { ts: parsed, iso: raw };
+    }
+    return { ts: 0, iso: null };
+  }
+
+  public async saveWatchlistReviewReport(
+    report: WatchlistReviewReport
+  ): Promise<WatchlistReviewReport[]> {
+    const ttl1Year = 86400 * 365;
+    await this.set('watchlist_review:ultima_ejecucion', report.executedAtIso, ttl1Year);
+    await this.lpush('watchlist_review:historial', JSON.stringify(report), 4, ttl1Year);
+    this.flushSnapshotSync();
+    return this.getWatchlistReviewHistory();
+  }
+
+  public async getWatchlistReviewHistory(): Promise<WatchlistReviewReport[]> {
+    const raw = await this.lrange('watchlist_review:historial', 0, 3);
+    const out: WatchlistReviewReport[] = [];
+    for (const item of raw) {
+      try {
+        out.push(JSON.parse(item) as WatchlistReviewReport);
+      } catch {
+        // skip corrupted record
+      }
+    }
+    return out;
   }
 
   /**

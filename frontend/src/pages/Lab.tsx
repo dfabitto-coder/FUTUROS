@@ -9,8 +9,16 @@ import {
   Trophy,
   Loader2,
   AlertTriangle,
+  Activity,
+  ListChecks,
 } from 'lucide-react';
-import { FullBotSnapshot, RiskProfile, StrategyProposal } from '../types/index';
+import {
+  FullBotSnapshot,
+  RiskProfile,
+  StrategyProposal,
+  WatchlistReviewReport,
+  WeeklyHealthCheckResult,
+} from '../types/index';
 import { botApi, NETWORK_CONNECTION_ERROR_MSG } from '../api/client';
 import {
   RISK_PROFILE_OPTIONS,
@@ -97,6 +105,10 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [isErrorFeedback, setIsErrorFeedback] = useState(false);
   const [proposals, setProposals] = useState<StrategyProposal[]>([]);
+  const [healthChecks, setHealthChecks] = useState<WeeklyHealthCheckResult[]>([]);
+  const [lastHealthCheckIso, setLastHealthCheckIso] = useState<string | null>(null);
+  const [watchlistReviews, setWatchlistReviews] = useState<WatchlistReviewReport[]>([]);
+  const [lastWatchlistReviewIso, setLastWatchlistReviewIso] = useState<string | null>(null);
 
   // Walk-Forward Polling State
   const [jobProgress, setJobProgress] = useState<number>(0);
@@ -194,9 +206,31 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
     }
   }, []);
 
+  const loadHealthChecks = useCallback(async () => {
+    try {
+      const res = await botApi.getHealthCheckHistory();
+      setHealthChecks(Array.isArray(res.history) ? res.history : []);
+      setLastHealthCheckIso(res.lastRunIso || null);
+    } catch {
+      // ignore initial load error
+    }
+  }, []);
+
+  const loadWatchlistReviews = useCallback(async () => {
+    try {
+      const res = await botApi.getWatchlistReviewHistory();
+      setWatchlistReviews(Array.isArray(res.history) ? res.history : []);
+      setLastWatchlistReviewIso(res.lastRunIso || null);
+    } catch {
+      // ignore initial load error
+    }
+  }, []);
+
   useEffect(() => {
     void loadProposals();
-  }, [loadProposals]);
+    void loadHealthChecks();
+    void loadWatchlistReviews();
+  }, [loadProposals, loadHealthChecks, loadWatchlistReviews]);
 
   const pollBackgroundJob = useCallback(
     (jobId: string, expectedType: 'walk-forward', consecutiveNetworkErrors = 0) => {
@@ -389,6 +423,62 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
     }
   };
 
+  const handleForceHealthCheck = async () => {
+    setRunningMode('healthcheck');
+    setFeedback(null);
+    setIsErrorFeedback(false);
+    try {
+      const res = await botApi.forceHealthCheck();
+      if (res?.history) {
+        setHealthChecks(res.history);
+      } else {
+        await loadHealthChecks();
+      }
+      if (res?.result) {
+        setLastHealthCheckIso(res.result.executedAtIso);
+        const curPnl = `${res.result.currentMetrics.pnlPercent >= 0 ? '+' : ''}${res.result.currentMetrics.pnlPercent.toFixed(2)}%`;
+        const bestPnl = `${res.result.bestMetrics.pnlPercent >= 0 ? '+' : ''}${res.result.bestMetrics.pnlPercent.toFixed(2)}%`;
+        setFeedback(
+          `Health Check Semanal (${res.result.instId} · ${res.result.candlesCount} velas 1H): Actual [${res.result.currentProfileLabel}] ${curPnl} vs Mejor [${res.result.bestProfileLabel}] ${bestPnl}. ${
+            res.result.notified ? 'Alerta enviada a Telegram.' : 'Sin alerta Telegram (silencioso).'
+          }`
+        );
+      }
+    } catch (err) {
+      setIsErrorFeedback(true);
+      setFeedback(formatLabError(err));
+    } finally {
+      setRunningMode(null);
+    }
+  };
+
+  const handleForceWatchlistReview = async () => {
+    setRunningMode('watchlistreview');
+    setFeedback(null);
+    setIsErrorFeedback(false);
+    try {
+      const res = await botApi.forceWatchlistReview();
+      if (res?.history) {
+        setWatchlistReviews(res.history);
+      } else {
+        await loadWatchlistReviews();
+      }
+      if (res?.report) {
+        setLastWatchlistReviewIso(res.report.executedAtIso);
+        setFeedback(
+          `Revisión de Watchlist completada (${res.report.watchlistCount} pares): ${res.report.healthyCount} saludables, ${res.report.warningCount} en alerta, ${res.report.criticalCount} críticos, ${res.report.suggestions.length} sugerencias. ${
+            res.report.notified ? 'Reporte enviado a Telegram.' : 'Guardado en historial (sin envío Telegram).'
+          }`
+        );
+      }
+    } catch (err) {
+      setIsErrorFeedback(true);
+      setFeedback(formatLabError(err));
+    } finally {
+      setRunningMode(null);
+    }
+  };
+
   const handleProposalAction = async (id: string, action: 'approve' | 'reject') => {
     setFeedback(null);
     setIsErrorFeedback(false);
@@ -460,6 +550,26 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
             >
               <GitCompare className="h-3.5 w-3.5" />
               {runningMode === 'walkforward' ? 'Validando...' : 'Walk-Forward'}
+            </button>
+
+            <button
+              type="button"
+              disabled={runningMode !== null}
+              onClick={handleForceHealthCheck}
+              className="px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 rounded transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <Activity className="h-3.5 w-3.5" />
+              {runningMode === 'healthcheck' ? 'Evaluando...' : 'Ejecutar Health Check Semanal'}
+            </button>
+
+            <button
+              type="button"
+              disabled={runningMode !== null}
+              onClick={handleForceWatchlistReview}
+              className="px-3.5 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-500 disabled:opacity-40 rounded transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <ListChecks className="h-3.5 w-3.5" />
+              {runningMode === 'watchlistreview' ? 'Revisando...' : 'Revisar Watchlist Ahora'}
             </button>
           </div>
         </div>
@@ -859,6 +969,297 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
           </div>
         </div>
       )}
+
+      {/* Silent Weekly Health Check History (Last 8 runs / 2 months) */}
+      <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 min-w-0">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-800">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+              <Activity className="h-4 w-4 text-indigo-400" />
+              Health Check Semanal Silencioso (Últimas 2 semanas · 336 velas 1H)
+            </h3>
+            <p className="text-xs text-slate-400">
+              Compara los 5 perfiles sin modificar parámetros automáticamente.{' '}
+              {lastHealthCheckIso
+                ? `Última ejecución: ${new Date(lastHealthCheckIso).toLocaleString()}`
+                : 'Aún sin ejecuciones registradas.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={runningMode !== null}
+            onClick={handleForceHealthCheck}
+            className="px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 rounded transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start sm:self-auto"
+          >
+            <Activity className="h-3.5 w-3.5" />
+            {runningMode === 'healthcheck' ? 'Evaluando...' : 'Ejecutar Health Check Semanal'}
+          </button>
+        </div>
+
+        {(healthChecks ?? []).length === 0 ? (
+          <div className="py-6 text-center text-xs text-slate-400">
+            No hay registros todavía. Se ejecuta automáticamente cada lunes a las 8:00 AM (hora Colombia) o pulsa &quot;Ejecutar Health Check Semanal&quot;.
+          </div>
+        ) : (
+          <div className="mt-3 overflow-x-auto w-full">
+            <table className="w-full min-w-[680px] text-left border-collapse text-xs font-mono tabular-nums">
+              <thead>
+                <tr className="border-b border-slate-800 text-slate-400 font-sans">
+                  <th className="py-2.5 pr-3">Fecha</th>
+                  <th className="py-2.5 px-3">Par</th>
+                  <th className="py-2.5 px-3">Perfil Actual</th>
+                  <th className="py-2.5 px-3">Mejor Perfil (2 sem)</th>
+                  <th className="py-2.5 px-3 text-right">PnL Comparado (Actual vs Mejor)</th>
+                  <th className="py-2.5 px-3 text-right">PF / Max DD</th>
+                  <th className="py-2.5 pl-3 text-right">Telegram</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {(healthChecks ?? []).slice(0, 8).map((hc) => {
+                  const curPnl = hc.currentMetrics?.pnlPercent ?? 0;
+                  const bestPnl = hc.bestMetrics?.pnlPercent ?? 0;
+                  const diff = hc.pnlDiffPercent ?? 0;
+                  return (
+                    <tr key={hc.id} className="hover:bg-slate-800/30">
+                      <td className="py-2.5 pr-3 text-slate-200 whitespace-nowrap">
+                        <div>{new Date(hc.executedAt).toLocaleDateString()}</div>
+                        <div className="text-[11px] text-slate-400">
+                          {new Date(hc.executedAt).toLocaleTimeString()} · {hc.trigger === 'manual' ? 'Manual' : 'Lunes 8AM'}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-300 whitespace-nowrap">
+                        {hc.instId}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-200 whitespace-nowrap font-sans font-medium">
+                        {hc.currentProfileLabel}
+                      </td>
+                      <td className="py-2.5 px-3 text-emerald-400 whitespace-nowrap font-sans font-semibold">
+                        {hc.bestProfileLabel}
+                      </td>
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                        <span className={curPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                          {curPnl >= 0 ? '+' : ''}
+                          {curPnl.toFixed(2)}%
+                        </span>
+                        <span className="text-slate-500 mx-1.5">vs</span>
+                        <span className={bestPnl >= 0 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                          {bestPnl >= 0 ? '+' : ''}
+                          {bestPnl.toFixed(2)}%
+                        </span>
+                        <span className="text-slate-400 ml-1.5 text-[11px]">
+                          ({diff >= 0 ? '+' : ''}{diff.toFixed(2)}%)
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-slate-300 whitespace-nowrap">
+                        PF {(hc.currentMetrics?.profitFactor ?? 0).toFixed(2)}→{(hc.bestMetrics?.profitFactor ?? 0).toFixed(2)} · DD -{(hc.currentMetrics?.maxDrawdown ?? 0).toFixed(1)}%→-{(hc.bestMetrics?.maxDrawdown ?? 0).toFixed(1)}%
+                      </td>
+                      <td className="py-2.5 pl-3 text-right whitespace-nowrap font-sans">
+                        {hc.notified ? (
+                          <span className="px-2 py-0.5 text-[11px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded" title={hc.notifyReason}>
+                            Enviado
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 text-[11px] font-medium bg-slate-800 text-slate-400 rounded" title={hc.notifyReason}>
+                            Silencioso
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Revisiones de Watchlist (Último reporte semanal + historial de últimos 4) */}
+      <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 min-w-0 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-800">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+              <ListChecks className="h-4 w-4 text-teal-400" />
+              Revisiones de Watchlist (Últimas 168 velas 1H · Domingos 8:00 PM Colombia)
+            </h3>
+            <p className="text-xs text-slate-400">
+              Análisis informativo y sugerencias de reemplazo. Nunca modifica tu Watchlist automáticamente.{' '}
+              {lastWatchlistReviewIso
+                ? `Última revisión: ${new Date(lastWatchlistReviewIso).toLocaleString()}`
+                : 'Aún sin revisiones registradas.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={runningMode !== null}
+            onClick={handleForceWatchlistReview}
+            className="px-3 py-1.5 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-500 disabled:opacity-40 rounded transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start sm:self-auto"
+          >
+            <ListChecks className="h-3.5 w-3.5" />
+            {runningMode === 'watchlistreview' ? 'Revisando...' : 'Revisar Watchlist Ahora'}
+          </button>
+        </div>
+
+        {(watchlistReviews ?? []).length === 0 ? (
+          <div className="py-6 text-center text-xs text-slate-400">
+            No hay revisiones todavía. Se ejecuta automáticamente los domingos a las 8:00 PM (hora Colombia) o pulsa &quot;Revisar Watchlist Ahora&quot;.
+          </div>
+        ) : (
+          (() => {
+            const latestReview = watchlistReviews[0];
+            const formatVol = (v: number) =>
+              v >= 1_000_000_000
+                ? `$${(v / 1_000_000_000).toFixed(2)}B`
+                : `$${(v / 1_000_000).toFixed(1)}M`;
+
+            return (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="p-3 rounded border border-slate-800 bg-[#0B0F17]">
+                    <div className="text-slate-400">Fecha del Reporte</div>
+                    <div className="mt-1 font-mono font-semibold text-slate-100">
+                      {new Date(latestReview.executedAt).toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded border border-emerald-500/30 bg-emerald-950/15">
+                    <div className="text-emerald-300">Pares Saludables</div>
+                    <div className="mt-1 text-base font-mono font-bold text-emerald-400">
+                      {latestReview.healthyCount} / {latestReview.watchlistCount}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded border border-amber-500/30 bg-amber-950/15">
+                    <div className="text-amber-300">En Alerta / Críticos</div>
+                    <div className="mt-1 text-base font-mono font-bold text-amber-400">
+                      {latestReview.warningCount} alerta · {latestReview.criticalCount} crítico
+                    </div>
+                  </div>
+                  <div className="p-3 rounded border border-teal-500/30 bg-teal-950/15">
+                    <div className="text-teal-300">Sugerencias</div>
+                    <div className="mt-1 text-base font-mono font-bold text-teal-400">
+                      {latestReview.suggestions.length} reemplazo(s)
+                    </div>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto w-full">
+                  <table className="w-full min-w-[680px] text-left border-collapse text-xs font-mono tabular-nums">
+                    <thead>
+                      <tr className="border-b border-slate-800 text-slate-400 font-sans">
+                        <th className="py-2 pr-3">Par / Sector</th>
+                        <th className="py-2 px-3 text-center">Estado</th>
+                        <th className="py-2 px-3 text-right">Trades (7d)</th>
+                        <th className="py-2 px-3 text-right">PnL Semanal</th>
+                        <th className="py-2 px-3 text-right">Win Rate</th>
+                        <th className="py-2 px-3 text-right">Volumen 24h</th>
+                        <th className="py-2 pl-3">Diagnóstico</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {(latestReview.pairs ?? []).map((p) => (
+                        <tr key={p.instId} className="hover:bg-slate-800/30">
+                          <td className="py-2.5 pr-3 text-slate-100 whitespace-nowrap font-semibold">
+                            {p.instId}{' '}
+                            <span className="text-[11px] font-normal text-slate-400">({p.sector})</span>
+                          </td>
+                          <td className="py-2.5 px-3 text-center whitespace-nowrap font-sans">
+                            <span
+                              className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${
+                                p.status === 'healthy'
+                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                  : p.status === 'warning'
+                                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                  : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                              }`}
+                            >
+                              {p.status === 'healthy'
+                                ? 'Saludable'
+                                : p.status === 'warning'
+                                ? 'Alerta'
+                                : 'Crítico'}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right text-slate-200 whitespace-nowrap">
+                            {p.tradesCount}
+                            {p.daysSinceLastTrade !== null && (
+                              <span className="text-slate-400 text-[11px] ml-1">
+                                ({p.daysSinceLastTrade}d)
+                              </span>
+                            )}
+                          </td>
+                          <td
+                            className={`py-2.5 px-3 text-right font-semibold whitespace-nowrap ${
+                              p.pnlUsdt >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                            }`}
+                          >
+                            {p.pnlUsdt >= 0 ? '+' : ''}
+                            {p.pnlUsdt.toFixed(2)} USDT
+                          </td>
+                          <td className="py-2.5 px-3 text-right text-slate-200 whitespace-nowrap">
+                            {p.winRate.toFixed(1)}%
+                          </td>
+                          <td className="py-2.5 px-3 text-right text-slate-300 whitespace-nowrap">
+                            {formatVol(p.avgVolume24h)}{' '}
+                            <span
+                              className={`text-[11px] ${
+                                p.volumeChangePercent <= -30 ? 'text-rose-400' : 'text-slate-400'
+                              }`}
+                            >
+                              ({p.volumeChangePercent >= 0 ? '+' : ''}
+                              {p.volumeChangePercent}%)
+                            </span>
+                          </td>
+                          <td className="py-2.5 pl-3 text-slate-300 font-sans">{p.reason}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {latestReview.suggestions.length > 0 && (
+                  <div className="rounded-lg border border-teal-500/30 bg-teal-950/15 p-3.5 space-y-2">
+                    <div className="text-xs font-semibold text-teal-300">
+                      Sugerencias de Reemplazo (Top 20 Liquidez OKX · Sector Diversificado)
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                      {latestReview.suggestions.map((s) => (
+                        <div
+                          key={s.suggestedInstId}
+                          className="rounded border border-slate-800 bg-[#0B0F17] p-3 flex flex-col gap-1"
+                        >
+                          <div className="font-mono font-semibold text-slate-100">
+                            {s.replaceInstId ? `${s.replaceInstId} → ` : ''}
+                            <span className="text-teal-400">{s.suggestedInstId}</span>{' '}
+                            <span className="text-[11px] font-normal text-slate-400">
+                              ({s.sector})
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-300">
+                            Volumen 24h: {formatVol(s.volume24hUsdt)} · Último: ${s.lastPx} (
+                            {s.change24hPercent >= 0 ? '+' : ''}
+                            {s.change24hPercent}%)
+                          </div>
+                          <div className="text-[11px] text-slate-400">{s.reason}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {watchlistReviews.length > 1 && (
+                  <div className="text-[11px] text-slate-400 pt-1">
+                    Historial guardado ({Math.min(4, watchlistReviews.length)}/4 reportes):{' '}
+                    {watchlistReviews
+                      .map(
+                        (r) =>
+                          `${new Date(r.executedAt).toLocaleDateString()} (${r.healthyCount}🟢/${r.warningCount}🟡/${r.criticalCount}🔴)`
+                      )
+                      .join(' · ')}
+                  </div>
+                )}
+              </div>
+            );
+          })()
+        )}
+      </div>
 
       {/* Persistent Parameter & Strategy Proposals Table */}
       <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 min-w-0">

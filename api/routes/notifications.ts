@@ -54,6 +54,9 @@ const handleSaveNotifications = async (req: AuthenticatedRequest, res: Response)
     strategyRecommendation: Boolean(
       events?.strategyRecommendation ?? existingCfg.events.strategyRecommendation
     ),
+    watchlistReview: Boolean(
+      events?.watchlistReview ?? existingCfg.events.watchlistReview
+    ),
     lifecycle: Boolean(events?.lifecycle ?? existingCfg.events.lifecycle),
   };
 

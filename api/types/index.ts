@@ -184,6 +184,7 @@ export interface TelegramEventPreferences {
   healthCheckFail: boolean;
   dailySummary: boolean;
   strategyRecommendation: boolean;
+  watchlistReview: boolean;
   lifecycle: boolean; // startup / shutdown
 }
 
@@ -318,3 +319,76 @@ export interface BotStatusSnapshot {
   autoStartOnBoot?: boolean;
   okxAccountConfig?: OkxAccountConfig;
 }
+
+export interface WeeklyHealthCheckProfileMetrics {
+  profile: RiskProfile;
+  label: string;
+  pnlPercent: number;
+  winRate: number;
+  maxDrawdown: number;
+  profitFactor: number;
+  totalTrades: number;
+}
+
+export interface WeeklyHealthCheckResult {
+  id: string;
+  executedAt: number;
+  executedAtIso: string;
+  trigger: 'scheduled' | 'manual';
+  instId: string;
+  timeframe: '1H';
+  candlesCount: number;
+  usedCache: boolean;
+  currentProfile: RiskProfile;
+  currentProfileLabel: string;
+  bestProfile: RiskProfile;
+  bestProfileLabel: string;
+  currentMetrics: WeeklyHealthCheckProfileMetrics;
+  bestMetrics: WeeklyHealthCheckProfileMetrics;
+  pnlDiffPercent: number;
+  notified: boolean;
+  notifyReason: string;
+  allProfiles: WeeklyHealthCheckProfileMetrics[];
+}
+
+export type WatchlistPairStatus = 'healthy' | 'warning' | 'critical';
+
+export interface WatchlistPairReview {
+  instId: string;
+  sector: Sector;
+  tradesCount: number;
+  pnlUsdt: number;
+  winRate: number;
+  avgVolume24h: number;
+  volumeChangePercent: number;
+  daysSinceLastTrade: number | null;
+  status: WatchlistPairStatus;
+  reason: string;
+}
+
+export interface WatchlistReplacementSuggestion {
+  replaceInstId?: string;
+  suggestedInstId: string;
+  sector: Sector;
+  volume24hUsdt: number;
+  lastPx: number;
+  change24hPercent: number;
+  reason: string;
+}
+
+export interface WatchlistReviewReport {
+  id: string;
+  executedAt: number;
+  executedAtIso: string;
+  trigger: 'scheduled' | 'manual';
+  watchlistCount: number;
+  healthyCount: number;
+  warningCount: number;
+  criticalCount: number;
+  pairs: WatchlistPairReview[];
+  suggestions: WatchlistReplacementSuggestion[];
+  notified: boolean;
+  notifyNote?: string;
+}
+
+

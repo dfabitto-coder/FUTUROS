@@ -212,3 +212,79 @@ botRouter.post('/evaluate-now', controlLimiter, async (req: AuthenticatedRequest
   const result = await botEngine.evaluateAndExecuteOnClosedCandle(target, Date.now());
   res.json(result);
 });
+
+botRouter.post('/force-health-check', controlLimiter, async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    const check = await botEngine.weeklyHealthCheck(true);
+    if (check.skipped || !check.result) {
+      res.status(400).json({
+        ok: false,
+        error: `No se pudo ejecutar el Health Check (${check.reason || 'sin velas suficientes'}).`,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      result: check.result,
+      history: check.history || [],
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: (err as Error).message });
+  }
+});
+
+botRouter.get('/health-check-history', async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    const [lastRun, history] = await Promise.all([
+      upstash.getHealthCheckLastRun(),
+      upstash.getHealthCheckHistory(),
+    ]);
+    res.json({
+      ok: true,
+      lastRunIso: lastRun.iso,
+      lastRunTs: lastRun.ts,
+      history,
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: (err as Error).message });
+  }
+});
+
+botRouter.post('/force-watchlist-review', controlLimiter, async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    const review = await botEngine.weeklyWatchlistReview(true);
+    if (review.skipped || !review.report) {
+      res.status(400).json({
+        ok: false,
+        error: `No se pudo ejecutar la revisión de watchlist (${review.reason || 'omitida'}).`,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      report: review.report,
+      history: review.history || [],
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: (err as Error).message });
+  }
+});
+
+botRouter.get('/watchlist-review-history', async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    const [lastRun, history] = await Promise.all([
+      upstash.getWatchlistReviewLastRun(),
+      upstash.getWatchlistReviewHistory(),
+    ]);
+    res.json({
+      ok: true,
+      lastRunIso: lastRun.iso,
+      lastRunTs: lastRun.ts,
+      history,
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: (err as Error).message });
+  }
+});
+
+

@@ -10,8 +10,15 @@ import {
   OrderRecord,
   Position,
   RiskProfile,
+  Sector,
   StrategyConfig,
   TradingMode,
+  WatchlistPairReview,
+  WatchlistPairStatus,
+  WatchlistReplacementSuggestion,
+  WatchlistReviewReport,
+  WeeklyHealthCheckProfileMetrics,
+  WeeklyHealthCheckResult,
 } from '../types/index.js';
 import {
   DEFAULT_STRATEGY_CONFIG,
@@ -58,6 +65,10 @@ export class BotEngine {
   private lastStrategySwitchTs = 0;
   private lastAutoAdjustTs = 0;
   private lastAutoAdjustRegime: MarketRegime | null = null;
+  private lastHealthCheckTs: number | null = null;
+  private healthCheckCandleCache: Map<string, { ts: number; candles: Candle[] }> = new Map();
+  private lastWatchlistReviewTs: number | null = null;
+  private watchlistReviewCandleCache: Map<string, { ts: number; candles: Candle[] }> = new Map();
   private isShuttingDown = false;
 
   public attachSocketServer(io: SocketIOServer): void {
@@ -287,6 +298,20 @@ export class BotEngine {
       } catch (err) {
         await this.log('WARN', 'AutoRiskAdjust', `Error en auto-ajuste de perfil: ${(err as Error).message}`);
       }
+    }
+
+    // 1.6 Silent Weekly Health Check (Mondays 8:00 AM Colombia or every 7 days; never mutates params)
+    try {
+      await this.weeklyHealthCheck(false);
+    } catch (err) {
+      await this.log('WARN', 'WeeklyHealthCheck', `Error en health check semanal: ${(err as Error).message}`);
+    }
+
+    // 1.7 Weekly Watchlist Review (Sundays 8:00 PM Colombia or every 7 days; never mutates watchlist)
+    try {
+      await this.weeklyWatchlistReview(false);
+    } catch (err) {
+      await this.log('WARN', 'WatchlistReview', `Error en revisión semanal de watchlist: ${(err as Error).message}`);
     }
 
     let traded = false;
@@ -1601,7 +1626,74 @@ export class BotEngine {
     const regimeLabel = regimeLabelMap[regime];
     const isTrending = regime === 'TRENDING_UP' || regime === 'TRENDING_DOWN';
 
-    // Precompute deterministic entry signals across the 100 15m candles
+    const comparisons = this.simulateProfilesOnCandles(candles, regime, emaFastArr, emaSlowArr, rsiArr);
+    const sorted = [...comparisons].sort((a, b) => b.score - a.score);
+    const best = sorted[0];
+
+    const netSign = best.netPnlPercent >= 0 ? '+' : '';
+    let reason: string;
+    if (regime === 'RANGING') {
+      reason = `se detectó un mercado lateral (EMA${emaFastPeriod}/EMA${emaSlowPeriod} sin tendencia clara, RSI=${rsiCurr}) y en el backtest rápido de 100 velas (15m) logró controlar mejor el riesgo con Drawdown Máx. de ${best.maxDrawdown}% (Profit Factor ${best.profitFactor}, Win Rate ${best.winRate}%), evitando falsas señales.`;
+    } else if (regime === 'HIGH_VOLATILITY') {
+      reason = `se detectó alta volatilidad (RSI=${rsiCurr}, ADX=${regimeAnalysis.adx}) y protege mejor el capital limitando el Drawdown Máx. a ${best.maxDrawdown}% (Profit Factor ${best.profitFactor}, Win Rate ${best.winRate}%).`;
+    } else {
+      reason = `se detectó ${regimeLabel.toLowerCase()} (EMA${emaFastPeriod} ${
+        regime === 'TRENDING_UP' ? '>' : '<'
+      } EMA${emaSlowPeriod}, RSI=${rsiCurr}) y obtuvo el mejor balance rentabilidad/riesgo en 100 velas de 15m (Retorno ${netSign}${best.netPnlPercent}%, Profit Factor ${best.profitFactor}, Win Rate ${best.winRate}%, DD Máx. ${best.maxDrawdown}%).`;
+    }
+
+    return {
+      recommendedProfile: best.profile,
+      profileId: best.profile,
+      label: best.label,
+      instId: targetInstId,
+      timeframe: '15m',
+      candlesAnalyzed: candles.length,
+      regime,
+      regimeLabel,
+      reason,
+      indicators: {
+        emaFast: emaFastCurr,
+        emaSlow: emaSlowCurr,
+        rsi: rsiCurr,
+      },
+      metrics: {
+        profitFactor: best.profitFactor,
+        winRate: best.winRate,
+        maxDrawdown: best.maxDrawdown,
+        netPnlPercent: best.netPnlPercent,
+        totalTrades: best.totalTrades,
+      },
+      comparisons: sorted,
+    };
+  }
+
+  /**
+   * Shared ultra-lightweight (<10ms) in-memory backtester for all 5 Risk Profiles.
+   * Reused by both getRecommendedProfile() and weeklyHealthCheck().
+   */
+  private simulateProfilesOnCandles(
+    candles: Candle[],
+    regime: MarketRegime,
+    precomputedEmaFast?: number[],
+    precomputedEmaSlow?: number[],
+    precomputedRsi?: number[]
+  ): Array<{
+    profile: RiskProfile;
+    label: string;
+    profitFactor: number;
+    winRate: number;
+    maxDrawdown: number;
+    netPnlPercent: number;
+    totalTrades: number;
+    score: number;
+  }> {
+    const closes = candles.map((c) => c.c);
+    const emaFastArr = precomputedEmaFast || calculateEMA(closes, this.config.emaFast || 20);
+    const emaSlowArr = precomputedEmaSlow || calculateEMA(closes, this.config.emaSlow || 50);
+    const rsiArr = precomputedRsi || calculateRSI(closes, this.config.rsiPeriod || 14);
+    const isTrending = regime === 'TRENDING_UP' || regime === 'TRENDING_DOWN';
+
     const warmup = Math.min(20, Math.max(5, candles.length - 10));
     const signals: Array<'LONG' | 'SHORT' | 'NONE'> = new Array(candles.length).fill('NONE');
     for (let i = warmup; i < candles.length; i++) {
@@ -1637,7 +1729,7 @@ export class BotEngine {
       'muy_arriesgado',
     ];
 
-    const comparisons = profileIds.map((profileId) => {
+    return profileIds.map((profileId) => {
       const def = RISK_PROFILES[profileId];
       const riskPct = def.config.riskPercent ?? 1.0;
       const slPct = def.config.stopLossPercent ?? 2.0;
@@ -1781,9 +1873,6 @@ export class BotEngine {
       const netPnlPercent = Number((((balance - startBalance) / startBalance) * 100).toFixed(2));
       const maxDdRounded = Number(maxDrawdown.toFixed(2));
 
-      // Balance score:
-      // - Ranging/Volatile: strictly penalize large drawdowns and excessive risk exposure
-      // - Trending: reward net profit & profit factor while keeping drawdown controlled
       const score = isTrending
         ? Number(
             (
@@ -1814,45 +1903,454 @@ export class BotEngine {
         score,
       };
     });
+  }
 
-    const sorted = [...comparisons].sort((a, b) => b.score - a.score);
-    const best = sorted[0];
-
-    const netSign = best.netPnlPercent >= 0 ? '+' : '';
-    let reason: string;
-    if (regime === 'RANGING') {
-      reason = `se detectó un mercado lateral (EMA${emaFastPeriod}/EMA${emaSlowPeriod} sin tendencia clara, RSI=${rsiCurr}) y en el backtest rápido de 100 velas (15m) logró controlar mejor el riesgo con Drawdown Máx. de ${best.maxDrawdown}% (Profit Factor ${best.profitFactor}, Win Rate ${best.winRate}%), evitando falsas señales.`;
-    } else if (regime === 'HIGH_VOLATILITY') {
-      reason = `se detectó alta volatilidad (RSI=${rsiCurr}, ADX=${regimeAnalysis.adx}) y protege mejor el capital limitando el Drawdown Máx. a ${best.maxDrawdown}% (Profit Factor ${best.profitFactor}, Win Rate ${best.winRate}%).`;
-    } else {
-      reason = `se detectó ${regimeLabel.toLowerCase()} (EMA${emaFastPeriod} ${
-        regime === 'TRENDING_UP' ? '>' : '<'
-      } EMA${emaSlowPeriod}, RSI=${rsiCurr}) y obtuvo el mejor balance rentabilidad/riesgo en 100 velas de 15m (Retorno ${netSign}${best.netPnlPercent}%, Profit Factor ${best.profitFactor}, Win Rate ${best.winRate}%, DD Máx. ${best.maxDrawdown}%).`;
+  /**
+   * Silent Weekly Health Check:
+   * - Runs inside executeCronTick() ONLY on Mondays at 8:00 AM (Colombia time UTC-5) OR after 7 days since last check.
+   * - Evaluates last 336 1H candles (2 weeks) for activeInstId reusing existing caches.
+   * - Compares all 5 risk profiles in memory (<5s) without Grid Search / Walk-Forward.
+   * - Notifies Telegram ONLY when discrepancy is significant (>=5% PnL diff AND loss-vs-win / >1.5x PF / >2x DD).
+   * - NEVER mutates strategy or profile configuration automatically.
+   */
+  public async weeklyHealthCheck(force = false): Promise<{
+    skipped: boolean;
+    reason?: string;
+    result?: WeeklyHealthCheckResult;
+    history?: WeeklyHealthCheckResult[];
+  }> {
+    const nowMs = Date.now();
+    if (this.lastHealthCheckTs === null) {
+      const lastRun = await upstash.getHealthCheckLastRun();
+      this.lastHealthCheckTs = lastRun.ts;
     }
 
-    return {
-      recommendedProfile: best.profile,
-      profileId: best.profile,
-      label: best.label,
+    if (!force) {
+      // Colombia Time is UTC-5 year-round (no DST)
+      const colombiaNow = new Date(nowMs - 5 * 60 * 60 * 1000);
+      const isMonday8Am = colombiaNow.getUTCDay() === 1 && colombiaNow.getUTCHours() === 8;
+      const HOURS_20_MS = 20 * 60 * 60 * 1000;
+      const DAYS_7_MS = 7 * 24 * 60 * 60 * 1000;
+
+      const dueMondaySchedule =
+        isMonday8Am && (this.lastHealthCheckTs === 0 || nowMs - this.lastHealthCheckTs >= HOURS_20_MS);
+      const dueSevenDays =
+        this.lastHealthCheckTs > 0 && nowMs - this.lastHealthCheckTs >= DAYS_7_MS;
+
+      if (!dueMondaySchedule && !dueSevenDays) {
+        return { skipped: true, reason: 'schedule_not_due' };
+      }
+    }
+
+    const targetInstId = this.activeInstId || 'BTC-USDT-SWAP';
+    let candles: Candle[] = [];
+    let usedCache = false;
+
+    // 1. Reuse in-memory 1H cache (1 hour TTL)
+    const memCached = this.healthCheckCandleCache.get(targetInstId);
+    if (memCached && memCached.candles.length >= 300 && nowMs - memCached.ts < 60 * 60_000) {
+      candles = memCached.candles.slice(-336);
+      usedCache = true;
+    }
+
+    // 2. Reuse Upstash candle cache if populated
+    if (candles.length < 300) {
+      const upstashCached = await upstash.getCachedCandles(targetInstId, '1H');
+      if (upstashCached && upstashCached.length >= 300) {
+        candles = [...upstashCached].sort((a, b) => a.ts - b.ts).slice(-336);
+        this.healthCheckCandleCache.set(targetInstId, { ts: nowMs, candles });
+        usedCache = true;
+      }
+    }
+
+    // 3. Only call OKX if 336 1H candles were not already cached
+    if (candles.length < 300) {
+      const fetched = await okxRest.getHistoryCandles(targetInstId, '1H', 336);
+      candles = [...fetched].sort((a, b) => a.ts - b.ts).slice(-336);
+      if (candles.length > 0) {
+        this.healthCheckCandleCache.set(targetInstId, { ts: nowMs, candles });
+        await upstash.cacheCandles(targetInstId, '1H', candles, 3600);
+      }
+    }
+
+    if (candles.length < 30) {
+      return { skipped: true, reason: 'insufficient_1h_candles' };
+    }
+
+    const regimeAnalysis = detectMarketRegime(candles);
+    const simulated = this.simulateProfilesOnCandles(candles, regimeAnalysis.regime);
+
+    const allProfiles: WeeklyHealthCheckProfileMetrics[] = simulated.map((s) => ({
+      profile: s.profile,
+      label: s.label,
+      pnlPercent: s.netPnlPercent,
+      winRate: s.winRate,
+      maxDrawdown: s.maxDrawdown,
+      profitFactor: s.profitFactor,
+      totalTrades: s.totalTrades,
+    }));
+
+    const currentProfile: RiskProfile = this.config.riskProfile || 'normal';
+    const currentMetrics =
+      allProfiles.find((p) => p.profile === currentProfile) || allProfiles[0];
+
+    // Rank best profile over the 2-week window by total PnL%, then Profit Factor, then lower Max Drawdown
+    const sortedByPnl = [...allProfiles].sort((a, b) => {
+      if (b.pnlPercent !== a.pnlPercent) return b.pnlPercent - a.pnlPercent;
+      if (b.profitFactor !== a.profitFactor) return b.profitFactor - a.profitFactor;
+      return a.maxDrawdown - b.maxDrawdown;
+    });
+    const bestMetrics = sortedByPnl[0];
+
+    const pnlDiffPercent = Number((bestMetrics.pnlPercent - currentMetrics.pnlPercent).toFixed(2));
+    const currentLostAndOtherWon = currentMetrics.pnlPercent < 0 && bestMetrics.pnlPercent > 0;
+    const betterProfitFactor =
+      currentMetrics.profitFactor > 0
+        ? bestMetrics.profitFactor > currentMetrics.profitFactor * 1.5
+        : bestMetrics.profitFactor > 1.5;
+    const doubleDrawdown =
+      bestMetrics.maxDrawdown > 0
+        ? currentMetrics.maxDrawdown > bestMetrics.maxDrawdown * 2
+        : currentMetrics.maxDrawdown >= 5;
+
+    let shouldNotify = false;
+    let notifyReason = '';
+
+    if (bestMetrics.profile === currentProfile) {
+      notifyReason = 'El perfil actual fue el de mejor rendimiento en las últimas 2 semanas.';
+    } else if (pnlDiffPercent < 5) {
+      notifyReason = `Diferencia < 5% (${pnlDiffPercent.toFixed(2)}%, ruido de mercado). Sin alerta.`;
+    } else {
+      const triggers: string[] = [];
+      if (currentLostAndOtherWon) {
+        triggers.push(
+          `Perfil actual perdió (${currentMetrics.pnlPercent.toFixed(2)}%) mientras ${bestMetrics.label} ganó (+${bestMetrics.pnlPercent.toFixed(2)}%)`
+        );
+      }
+      if (betterProfitFactor) {
+        triggers.push(
+          `Profit Factor alternativo (${bestMetrics.profitFactor.toFixed(2)}) > 1.5x del actual (${currentMetrics.profitFactor.toFixed(2)})`
+        );
+      }
+      if (doubleDrawdown) {
+        triggers.push(
+          `Drawdown actual (-${currentMetrics.maxDrawdown.toFixed(2)}%) > 2x del mejor (-${bestMetrics.maxDrawdown.toFixed(2)}%)`
+        );
+      }
+
+      if (triggers.length > 0) {
+        shouldNotify = true;
+        notifyReason = triggers.join(' · ');
+      } else {
+        notifyReason = `Diferencia PnL +${pnlDiffPercent.toFixed(2)}% sin disparo de pérdida/PF/Drawdown crítico.`;
+      }
+    }
+
+    const entry: WeeklyHealthCheckResult = {
+      id: `HC-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+      executedAt: nowMs,
+      executedAtIso: new Date(nowMs).toISOString(),
+      trigger: force ? 'manual' : 'scheduled',
       instId: targetInstId,
-      timeframe: '15m',
-      candlesAnalyzed: candles.length,
-      regime,
-      regimeLabel,
-      reason,
-      indicators: {
-        emaFast: emaFastCurr,
-        emaSlow: emaSlowCurr,
-        rsi: rsiCurr,
-      },
-      metrics: {
-        profitFactor: best.profitFactor,
-        winRate: best.winRate,
-        maxDrawdown: best.maxDrawdown,
-        netPnlPercent: best.netPnlPercent,
-        totalTrades: best.totalTrades,
-      },
-      comparisons: sorted,
+      timeframe: '1H',
+      candlesCount: candles.length,
+      usedCache,
+      currentProfile,
+      currentProfileLabel: currentMetrics.label,
+      bestProfile: bestMetrics.profile,
+      bestProfileLabel: bestMetrics.label,
+      currentMetrics,
+      bestMetrics,
+      pnlDiffPercent,
+      notified: false,
+      notifyReason,
+      allProfiles,
+    };
+
+    if (shouldNotify) {
+      const tgRes = await telegramNotifier.notifyWeeklyHealthCheck(this.activeUserId, entry);
+      entry.notified = tgRes.sent;
+      if (!tgRes.sent && tgRes.reason) {
+        entry.notifyReason = `${notifyReason} (Telegram no enviado: ${tgRes.reason})`;
+      }
+    }
+
+    // Persist execution date and last 8 results in Upstash WITHOUT changing any strategy/profile config
+    this.lastHealthCheckTs = nowMs;
+    const history = await upstash.saveHealthCheckResult(entry);
+
+    await this.log(
+      'INFO',
+      'WeeklyHealthCheck',
+      `Health Check (${entry.trigger}) en ${targetInstId}: Actual=${entry.currentProfileLabel} (${entry.currentMetrics.pnlPercent}%) vs Mejor=${entry.bestProfileLabel} (${entry.bestMetrics.pnlPercent}%) | Telegram=${entry.notified ? 'ENVIADO' : 'SILENCIOSO'} (${entry.notifyReason})`
+    );
+
+    return {
+      skipped: false,
+      result: entry,
+      history,
+    };
+  }
+
+  /**
+   * Weekly Watchlist Review (Informational & Advisory Only):
+   * - Runs inside executeCronTick() ONLY on Sundays at 8:00 PM (Colombia UTC-5) OR after 7 days since last review.
+   * - Skips cleanly without error if Upstash is in quota-exceeded mode.
+   * - Analyzes each pair in watchlist over the last 168 1H candles (1 week) + order history.
+   * - Suggests up to 2 replacement pairs from OKX top-20 SWAP tickers (>50M USDT 24h vol, not in watchlist, diverse sector).
+   * - NEVER modifies the watchlist automatically.
+   */
+  public async weeklyWatchlistReview(force = false): Promise<{
+    skipped: boolean;
+    reason?: string;
+    report?: WatchlistReviewReport;
+    history?: WatchlistReviewReport[];
+  }> {
+    if (upstash.isQuotaExceeded()) {
+      return { skipped: true, reason: 'upstash_quota_exceeded' };
+    }
+
+    const nowMs = Date.now();
+    if (this.lastWatchlistReviewTs === null) {
+      const lastRun = await upstash.getWatchlistReviewLastRun();
+      this.lastWatchlistReviewTs = lastRun.ts;
+    }
+
+    if (!force) {
+      // Colombia Time is UTC-5 year-round (no DST)
+      const colombiaNow = new Date(nowMs - 5 * 60 * 60 * 1000);
+      const isSunday8Pm = colombiaNow.getUTCDay() === 0 && colombiaNow.getUTCHours() === 20;
+      const HOURS_20_MS = 20 * 60 * 60 * 1000;
+      const DAYS_7_MS = 7 * 24 * 60 * 60 * 1000;
+
+      const dueSundaySchedule =
+        isSunday8Pm &&
+        (this.lastWatchlistReviewTs === 0 || nowMs - this.lastWatchlistReviewTs >= HOURS_20_MS);
+      const dueSevenDays =
+        this.lastWatchlistReviewTs > 0 && nowMs - this.lastWatchlistReviewTs >= DAYS_7_MS;
+
+      if (!dueSundaySchedule && !dueSevenDays) {
+        return { skipped: true, reason: 'schedule_not_due' };
+      }
+    }
+
+    const [watchlist, recentOrders, topTickers] = await Promise.all([
+      upstash.getWatchlist(this.activeUserId),
+      upstash.getRecentOrders(500),
+      okxRest.getSwapTickers24h(),
+    ]);
+
+    const tickerMap = new Map(topTickers.map((t) => [t.instId, t]));
+    const weekStartMs = nowMs - 7 * 24 * 60 * 60 * 1000;
+
+    const getPair1HCandles = async (instId: string): Promise<Candle[]> => {
+      const mem = this.watchlistReviewCandleCache.get(instId);
+      if (mem && mem.candles.length >= 150 && nowMs - mem.ts < 60 * 60_000) {
+        return mem.candles.slice(-168);
+      }
+
+      const hcMem = this.healthCheckCandleCache.get(instId);
+      if (hcMem && hcMem.candles.length >= 168 && nowMs - hcMem.ts < 60 * 60_000) {
+        const sliced = hcMem.candles.slice(-168);
+        this.watchlistReviewCandleCache.set(instId, { ts: nowMs, candles: sliced });
+        return sliced;
+      }
+
+      const cached = await upstash.getCachedCandles(instId, '1H');
+      if (cached && cached.length >= 150) {
+        const sliced = [...cached].sort((a, b) => a.ts - b.ts).slice(-168);
+        this.watchlistReviewCandleCache.set(instId, { ts: nowMs, candles: sliced });
+        return sliced;
+      }
+
+      const fetched = await okxRest.getHistoryCandles(instId, '1H', 168);
+      const sorted = [...fetched].sort((a, b) => a.ts - b.ts).slice(-168);
+      if (sorted.length > 0) {
+        this.watchlistReviewCandleCache.set(instId, { ts: nowMs, candles: sorted });
+        await upstash.cacheCandles(instId, '1H', sorted, 3600);
+      }
+      return sorted;
+    };
+
+    const pairs: WatchlistPairReview[] = await Promise.all(
+      watchlist.map(async (instId) => {
+        const candles = await getPair1HCandles(instId);
+        const sector = getSectorForInstrument(instId);
+        const ctVal = getContractValue(instId);
+
+        const pairOrders = recentOrders
+          .filter((o) => o.instId === instId && o.state === 'filled')
+          .sort((a, b) => b.createdAt - a.createdAt);
+
+        const latestOrder = pairOrders[0];
+        const daysSinceLastTrade = latestOrder
+          ? Number(((nowMs - latestOrder.createdAt) / 86_400_000).toFixed(1))
+          : null;
+
+        const weekOrders = pairOrders.filter((o) => o.createdAt >= weekStartMs);
+        const closedWeekOrders = weekOrders.filter((o) => typeof o.pnl === 'number');
+        const tradesCount =
+          closedWeekOrders.length > 0 ? closedWeekOrders.length : weekOrders.length;
+        const pnlUsdt = Number(
+          closedWeekOrders.reduce((sum, o) => sum + (o.pnl || 0), 0).toFixed(2)
+        );
+        const wins = closedWeekOrders.filter((o) => (o.pnl || 0) > 0).length;
+        const winRate =
+          closedWeekOrders.length > 0
+            ? Number(((wins / closedWeekOrders.length) * 100).toFixed(1))
+            : 0;
+
+        // Calculate 24h volume & week-over-day volume trend using OKX ticker + 168 1H candles
+        const last24 = candles.slice(-24);
+        const prevCandles = candles.slice(0, Math.max(0, candles.length - 24));
+        const candleVol24h = last24.reduce((s, c) => s + c.vol * c.c * ctVal, 0);
+        const prevDays = Math.max(1, prevCandles.length / 24);
+        const prevAvgDailyVol =
+          prevCandles.length > 0
+            ? prevCandles.reduce((s, c) => s + c.vol * c.c * ctVal, 0) / prevDays
+            : 0;
+
+        const volumeChangePercent =
+          prevAvgDailyVol > 0
+            ? Number((((candleVol24h - prevAvgDailyVol) / prevAvgDailyVol) * 100).toFixed(1))
+            : 0;
+
+        const ticker = tickerMap.get(instId);
+        const avgVolume24h = Number((ticker?.volUsdt24h || candleVol24h).toFixed(2));
+
+        let status: WatchlistPairStatus = 'healthy';
+        const reasons: string[] = [];
+
+        const lostConsistently =
+          (closedWeekOrders.length >= 2 && pnlUsdt < 0 && winRate < 40) || pnlUsdt <= -50;
+        const veryLowVolume = avgVolume24h > 0 && avgVolume24h < 10_000_000;
+        const volumeDropped30 = volumeChangePercent <= -30;
+
+        if (lostConsistently || veryLowVolume) {
+          status = 'critical';
+          if (lostConsistently) {
+            reasons.push(`Pérdidas consistentes (${pnlUsdt} USDT, WR ${winRate}%)`);
+          }
+          if (veryLowVolume) {
+            reasons.push(`Volumen 24h muy bajo ($${(avgVolume24h / 1_000_000).toFixed(1)}M)`);
+          }
+        } else if (tradesCount === 0 || volumeDropped30 || pnlUsdt < 0) {
+          status = 'warning';
+          if (tradesCount === 0) {
+            reasons.push('Sin operaciones en los últimos 7 días');
+          }
+          if (volumeDropped30) {
+            reasons.push(`Volumen cayó ${volumeChangePercent}% vs promedio semanal`);
+          }
+          if (pnlUsdt < 0) {
+            reasons.push(`PnL semanal negativo (${pnlUsdt} USDT)`);
+          }
+        } else {
+          reasons.push(
+            `Rentable (+${pnlUsdt} USDT, WR ${winRate}%) y volumen saludable`
+          );
+        }
+
+        return {
+          instId,
+          sector,
+          tradesCount,
+          pnlUsdt,
+          winRate,
+          avgVolume24h,
+          volumeChangePercent,
+          daysSinceLastTrade,
+          status,
+          reason: reasons.join(' · '),
+        };
+      })
+    );
+
+    const healthyCount = pairs.filter((p) => p.status === 'healthy').length;
+    const warningCount = pairs.filter((p) => p.status === 'warning').length;
+    const criticalCount = pairs.filter((p) => p.status === 'critical').length;
+
+    // Generate up to 2 replacement suggestions against top 20 OKX SWAP pairs by volume
+    const suggestions: WatchlistReplacementSuggestion[] = [];
+    const weakPairs = pairs
+      .filter((p) => p.status === 'critical' || p.status === 'warning')
+      .sort((a, b) => {
+        if (a.status !== b.status) return a.status === 'critical' ? -1 : 1;
+        return a.pnlUsdt - b.pnlUsdt;
+      });
+
+    if (weakPairs.length > 0) {
+      const watchlistSet = new Set(watchlist);
+      const sectorCounts: Record<string, number> = {};
+      for (const id of watchlist) {
+        const sec = getSectorForInstrument(id);
+        sectorCounts[sec] = (sectorCounts[sec] || 0) + 1;
+      }
+
+      const top20 = topTickers.slice(0, 20);
+      for (const candidate of top20) {
+        if (suggestions.length >= 2) break;
+        if (candidate.volUsdt24h <= 50_000_000) continue;
+        if (watchlistSet.has(candidate.instId)) continue;
+
+        const candidateSector: Sector = getSectorForInstrument(candidate.instId);
+        // Never repeat L1 if there are already 3 L1 pairs; keep sectors balanced
+        if (candidateSector === 'L1' && (sectorCounts['L1'] || 0) >= 3) {
+          continue;
+        }
+        if ((sectorCounts[candidateSector] || 0) >= 3) {
+          continue;
+        }
+
+        const targetWeak = weakPairs[suggestions.length];
+        suggestions.push({
+          replaceInstId: targetWeak?.instId,
+          suggestedInstId: candidate.instId,
+          sector: candidateSector,
+          volume24hUsdt: candidate.volUsdt24h,
+          lastPx: candidate.lastPx,
+          change24hPercent: candidate.change24hPercent,
+          reason: `Top 20 liquidez OKX ($${(candidate.volUsdt24h / 1_000_000).toFixed(
+            1
+          )}M/24h) · Diversifica sector ${candidateSector}`,
+        });
+        sectorCounts[candidateSector] = (sectorCounts[candidateSector] || 0) + 1;
+      }
+    }
+
+    const report: WatchlistReviewReport = {
+      id: `WR-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+      executedAt: nowMs,
+      executedAtIso: new Date(nowMs).toISOString(),
+      trigger: force ? 'manual' : 'scheduled',
+      watchlistCount: watchlist.length,
+      healthyCount,
+      warningCount,
+      criticalCount,
+      pairs,
+      suggestions,
+      notified: false,
+    };
+
+    const tgRes = await telegramNotifier.notifyWatchlistReview(this.activeUserId, report);
+    report.notified = tgRes.sent;
+    if (!tgRes.sent && tgRes.reason) {
+      report.notifyNote = tgRes.reason;
+    }
+
+    this.lastWatchlistReviewTs = nowMs;
+    const history = await upstash.saveWatchlistReviewReport(report);
+
+    await this.log(
+      'INFO',
+      'WatchlistReview',
+      `Revisión Semanal de Watchlist (${report.trigger}): ${healthyCount} saludables, ${warningCount} en alerta, ${criticalCount} críticos, ${suggestions.length} sugerencias. Telegram=${report.notified ? 'ENVIADO' : 'NO ENVIADO'}`
+    );
+
+    return {
+      skipped: false,
+      report,
+      history,
     };
   }
 

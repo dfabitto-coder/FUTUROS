@@ -11,6 +11,8 @@ import {
   StrategyConfig,
   StrategyProposal,
   TradingMode,
+  WatchlistReviewReport,
+  WeeklyHealthCheckResult,
 } from '../types/index';
 
 const TOKEN_STORAGE_KEY = 'bot_okx_session_token';
@@ -260,6 +262,36 @@ export const botApi = {
       method: 'POST',
       body: JSON.stringify({ instId }),
     }),
+  forceHealthCheck: () =>
+    apiRequest<{
+      ok: boolean;
+      result: WeeklyHealthCheckResult;
+      history: WeeklyHealthCheckResult[];
+    }>('/api/bot/force-health-check', {
+      method: 'POST',
+    }),
+  getHealthCheckHistory: () =>
+    apiRequest<{
+      ok: boolean;
+      lastRunIso: string | null;
+      lastRunTs: number;
+      history: WeeklyHealthCheckResult[];
+    }>('/api/bot/health-check-history'),
+  forceWatchlistReview: () =>
+    apiRequest<{
+      ok: boolean;
+      report: WatchlistReviewReport;
+      history: WatchlistReviewReport[];
+    }>('/api/bot/force-watchlist-review', {
+      method: 'POST',
+    }),
+  getWatchlistReviewHistory: () =>
+    apiRequest<{
+      ok: boolean;
+      lastRunIso: string | null;
+      lastRunTs: number;
+      history: WatchlistReviewReport[];
+    }>('/api/bot/watchlist-review-history'),
 
   // Credentials (Encrypted AES-256-GCM in Upstash Redis + Server Vault)
   getCredentialsStatus: () =>
@@ -532,6 +564,7 @@ export const botApi = {
         healthCheckFail: boolean;
         dailySummary: boolean;
         strategyRecommendation: boolean;
+        watchlistReview: boolean;
         lifecycle: boolean;
       };
     }>('/api/notifications'),
@@ -546,6 +579,7 @@ export const botApi = {
       healthCheckFail: boolean;
       dailySummary: boolean;
       strategyRecommendation: boolean;
+      watchlistReview: boolean;
       lifecycle: boolean;
     };
   }) =>
@@ -561,6 +595,7 @@ export const botApi = {
         healthCheckFail: boolean;
         dailySummary: boolean;
         strategyRecommendation: boolean;
+        watchlistReview: boolean;
         lifecycle: boolean;
       };
       config?: {
@@ -576,6 +611,7 @@ export const botApi = {
           healthCheckFail: boolean;
           dailySummary: boolean;
           strategyRecommendation: boolean;
+          watchlistReview: boolean;
           lifecycle: boolean;
         };
       };

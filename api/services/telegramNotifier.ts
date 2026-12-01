@@ -1,4 +1,8 @@
-import { TelegramEventPreferences } from '../types/index.js';
+import {
+  TelegramEventPreferences,
+  WatchlistReviewReport,
+  WeeklyHealthCheckResult,
+} from '../types/index.js';
 import {
   isValidTelegramTokenFormat,
   maskCredential,
@@ -133,6 +137,72 @@ export class TelegramNotifierService {
       userId,
       'strategyRecommendation',
       'Ajuste Automático de Perfil',
+      message,
+      message
+    );
+  }
+
+  public async notifyWeeklyHealthCheck(
+    userId: string,
+    result: WeeklyHealthCheckResult
+  ): Promise<{ sent: boolean; reason?: string }> {
+    const curSign = result.currentMetrics.pnlPercent >= 0 ? '+' : '';
+    const bestSign = result.bestMetrics.pnlPercent >= 0 ? '+' : '';
+    const message =
+      `🩺 <b>Health Check Semanal (${result.instId} · 2 semanas / 1H)</b>\n` +
+      `Discrepancia significativa detectada (solo informativo, sin cambios automáticos):\n` +
+      `• <b>Perfil Actual (${result.currentProfileLabel}):</b> PnL ${curSign}${result.currentMetrics.pnlPercent.toFixed(2)}% | PF ${result.currentMetrics.profitFactor.toFixed(2)} | DD -${result.currentMetrics.maxDrawdown.toFixed(2)}% | WR ${result.currentMetrics.winRate.toFixed(1)}%\n` +
+      `• <b>Mejor Alternativa (${result.bestProfileLabel}):</b> PnL ${bestSign}${result.bestMetrics.pnlPercent.toFixed(2)}% | PF ${result.bestMetrics.profitFactor.toFixed(2)} | DD -${result.bestMetrics.maxDrawdown.toFixed(2)}% | WR ${result.bestMetrics.winRate.toFixed(1)}%\n` +
+      `• <b>Diferencia PnL:</b> +${result.pnlDiffPercent.toFixed(2)}%\n` +
+      `• <b>Motivo:</b> ${result.notifyReason}`;
+
+    return this.notify(
+      userId,
+      'strategyRecommendation',
+      'Health Check Semanal',
+      message,
+      message
+    );
+  }
+
+  public async notifyWatchlistReview(
+    userId: string,
+    report: WatchlistReviewReport
+  ): Promise<{ sent: boolean; reason?: string }> {
+    const statusIcon = (s: string) => (s === 'healthy' ? '🟢' : s === 'warning' ? '🟡' : '🔴');
+    const formatVol = (v: number) =>
+      v >= 1_000_000_000
+        ? `$${(v / 1_000_000_000).toFixed(2)}B`
+        : `$${(v / 1_000_000).toFixed(1)}M`;
+
+    const pairLines = report.pairs
+      .map((p) => {
+        const pnlSign = p.pnlUsdt >= 0 ? '+' : '';
+        return `${statusIcon(p.status)} <b>${p.instId}</b> (${p.sector}): ${p.tradesCount}t | ${pnlSign}${p.pnlUsdt.toFixed(2)} USDT | WR ${p.winRate.toFixed(0)}% | Vol ${formatVol(p.avgVolume24h)}`;
+      })
+      .join('\n');
+
+    const suggestionLines =
+      report.suggestions.length > 0
+        ? '\n\n💡 <b>Sugerencias de Reemplazo (tú decides):</b>\n' +
+          report.suggestions
+            .map(
+              (s) =>
+                `• Cambiar <b>${s.replaceInstId || 'par débil'}</b> → <b>${s.suggestedInstId}</b> (${s.sector}, Vol 24h ${formatVol(s.volume24hUsdt)}): ${s.reason}`
+            )
+            .join('\n')
+        : '\n\n✅ Watchlist bien balanceada. Sin reemplazos necesarios.';
+
+    const message =
+      `📋 <b>Revisión Semanal de Watchlist</b>\n` +
+      `Saludables: ${report.healthyCount} | Alerta: ${report.warningCount} | Críticos: ${report.criticalCount}\n\n` +
+      `${pairLines}${suggestionLines}\n\n` +
+      `<i>Solo informativo: no se modificó la watchlist automáticamente.</i>`;
+
+    return this.notify(
+      userId,
+      'watchlistReview',
+      'Revisión Semanal de Watchlist',
       message,
       message
     );
