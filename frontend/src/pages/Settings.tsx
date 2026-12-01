@@ -145,6 +145,7 @@ export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLi
   const [savingWatchlist, setSavingWatchlist] = useState(false);
   const watchlistDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [riskForm, setRiskForm] = useState<StrategyConfig>(config);
+  const lastConfigJsonRef = useRef<string>(JSON.stringify(config));
   const [healthInfo, setHealthInfo] = useState<{
     status: string;
     uptimeSeconds: number;
@@ -196,7 +197,13 @@ export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLi
     window.dispatchEvent(new CustomEvent('app-theme-change', { detail: nextTheme }));
   }, [isLightTheme]);
 
-  useEffect(() => { setRiskForm(config); }, [config]);
+  useEffect(() => {
+    const serialized = JSON.stringify(config);
+    if (serialized !== lastConfigJsonRef.current) {
+      lastConfigJsonRef.current = serialized;
+      setRiskForm(config);
+    }
+  }, [config]);
 
   useEffect(() => {
     if (status.okxAccountConfig) {

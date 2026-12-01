@@ -12,7 +12,7 @@ notificationsRouter.use(requireAuth);
 
 notificationsRouter.get('/', async (req: AuthenticatedRequest, res: Response) => {
   const userId = req.user!.userId;
-  const cfg = await upstash.getDecryptedTelegramConfig(userId);
+  const cfg = await upstash.getDecryptedTelegramConfig(userId, true);
   const tokenFormatValid = cfg.botToken ? isValidTelegramTokenFormat(cfg.botToken) : false;
   const vaultToken = upstash.exportEncryptedServerVault(userId) || undefined;
   if (vaultToken) {

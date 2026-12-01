@@ -35,7 +35,7 @@ export function validateWatchlistPairs(input: unknown): string[] {
 }
 
 watchlistRouter.get('/', async (req: AuthenticatedRequest, res: Response) => {
-  const result = await botEngine.getWatchlist(req.user!.userId);
+  const result = await botEngine.getWatchlist(req.user!.userId, true);
   const vaultToken = upstash.exportEncryptedServerVault(req.user!.userId);
   setVaultCookie(res, vaultToken);
   res.json({

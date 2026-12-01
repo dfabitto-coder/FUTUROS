@@ -83,7 +83,7 @@ export class BotEngine {
   public attachSocketServer(io: SocketIOServer): void {
     this.io = io;
     io.on('connection', async (socket) => {
-      const snapshot = await this.getFullSnapshot();
+      const snapshot = await this.getFullSnapshot(undefined, undefined, true);
       socket.emit('bot:snapshot', snapshot);
     });
   }
@@ -105,11 +105,11 @@ export class BotEngine {
     this.activeUserId = defaultUserId;
     this.activeUserEmail = defaultEmail;
 
-    const user = await upstash.getUserById(defaultUserId);
+    const user = await upstash.getUserById(defaultUserId, true);
     if (user?.preferences) {
       this.config = { ...DEFAULT_STRATEGY_CONFIG, ...user.preferences };
     }
-    this.watchlist = await upstash.getWatchlist(defaultUserId);
+    this.watchlist = await upstash.getWatchlist(defaultUserId, true);
     if (this.watchlist.length > 0 && !this.watchlist.includes(this.activeInstId)) {
       this.activeInstId = this.watchlist[0];
     }
@@ -118,7 +118,7 @@ export class BotEngine {
       autoStartEnv &&
       process.env.AUTO_START_ON_BOOT !== 'false' &&
       this.config.autonomousMode !== false;
-    const saved = await upstash.getBotState();
+    const saved = await upstash.getBotState(true);
     if (saved) {
       this.mode = saved.mode || 'demo';
       this.killReason = saved.killReason;
@@ -224,16 +224,18 @@ export class BotEngine {
     timestamp: number;
   }> {
     // 1. Rehydrate state, user preferences, watchlist, and Kill Switch counters from Upstash Redis
-    const user = await upstash.getUserById(this.activeUserId);
+    const [user, freshWatchlist, saved] = await Promise.all([
+      upstash.getUserById(this.activeUserId, true),
+      upstash.getWatchlist(this.activeUserId, true),
+      upstash.getBotState(true),
+    ]);
     if (user?.preferences) {
       this.config = { ...DEFAULT_STRATEGY_CONFIG, ...user.preferences };
     }
-    this.watchlist = await upstash.getWatchlist(this.activeUserId);
+    this.watchlist = freshWatchlist;
     if (this.watchlist.length > 0 && !this.watchlist.includes(this.activeInstId)) {
       this.activeInstId = this.watchlist[0];
     }
-
-    const saved = await upstash.getBotState();
     const autoStartOnBoot =
       process.env.AUTO_START_ON_BOOT !== 'false' && this.config.autonomousMode !== false;
 
@@ -2463,10 +2465,11 @@ export class BotEngine {
   }
 
   public async getWatchlist(
-    userId?: string
+    userId?: string,
+    fresh = false
   ): Promise<{ watchlist: string[]; activeInstId: string }> {
     const uid = userId || this.activeUserId;
-    this.watchlist = await upstash.getWatchlist(uid);
+    this.watchlist = await upstash.getWatchlist(uid, fresh);
     if (this.watchlist.length > 0 && !this.watchlist.includes(this.activeInstId)) {
       this.activeInstId = this.watchlist[0];
     }
@@ -2583,7 +2586,7 @@ export class BotEngine {
     };
   }
 
-  public async getFullSnapshot(userId?: string, userEmail?: string) {
+  public async getFullSnapshot(userId?: string, userEmail?: string, fresh = false) {
     if (userId) {
       this.activeUserId = userId;
     }
@@ -2592,9 +2595,9 @@ export class BotEngine {
     }
 
     const [savedState, savedUser, savedWatchlist] = await Promise.all([
-      upstash.getBotState(),
-      upstash.getUserById(this.activeUserId),
-      upstash.getWatchlist(this.activeUserId),
+      upstash.getBotState(fresh),
+      upstash.getUserById(this.activeUserId, fresh),
+      upstash.getWatchlist(this.activeUserId, fresh),
     ]);
     
     if (savedWatchlist && savedWatchlist.length > 0) {

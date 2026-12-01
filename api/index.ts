@@ -46,6 +46,7 @@ export function ensureBotInitializedOnce(): Promise<void> {
 
 export function createApiApp(): express.Express {
   const app = express();
+  app.set('etag', false);
 
   const corsOriginHandler = (
     _origin: string | undefined,
@@ -66,7 +67,7 @@ export function createApiApp(): express.Express {
   app.use(cookieParser());
 
   // Normalize URL prefix and hydrate AES-256-GCM Server Vault so credentials survive Vercel cold starts & Upstash quota limits
-  app.use(async (req, _res, next) => {
+  app.use(async (req, res, next) => {
     const headerVault = req.headers['x-bot-vault'];
     const cookieVault = req.cookies?.[VAULT_COOKIE_NAME];
     const vaultToken =
@@ -95,6 +96,13 @@ export function createApiApp(): express.Express {
     ) {
       req.url = `/api${req.url}`;
     }
+
+    if (req.url.startsWith('/api/') || req.url.startsWith('/health')) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    }
+
     await ensureBotInitializedOnce();
     next();
   });

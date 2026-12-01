@@ -90,6 +90,7 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
       ...options,
       headers,
       credentials: 'include',
+      cache: 'no-store',
     });
   } catch {
     throw new Error(NETWORK_CONNECTION_ERROR_MSG);
@@ -129,7 +130,8 @@ export const botApi = {
     }>('/api/auth/me'),
 
   // Bot Control & Snapshot
-  getSnapshot: () => apiRequest<FullBotSnapshot>('/api/bot/snapshot'),
+  getSnapshot: (fresh = false) =>
+    apiRequest<FullBotSnapshot>(`/api/bot/snapshot${fresh ? '?fresh=1' : ''}`),
   syncPositions: () =>
     apiRequest<{ ok: boolean; message: string; openPositions: Position[] }>(
       '/api/bot/sync-positions',

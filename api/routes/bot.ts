@@ -3,17 +3,35 @@ import { AuthenticatedRequest, createRateLimiter, requireAuth } from '../auth/au
 import { botEngine } from '../bot/botEngine.js';
 import { strategyEngine } from '../bot/strategyEngine.js';
 import { okxRest } from '../services/okxRest.js';
-import { upstash } from '../services/upstashClient.js';
+import { upstash, VAULT_COOKIE_NAME } from '../services/upstashClient.js';
 import { RiskProfile, StrategyConfig, TradingMode } from '../types/index.js';
 
 export const botRouter = Router();
 const controlLimiter = createRateLimiter(30, 60_000);
 
+function setVaultCookie(res: Response, vaultToken?: string): void {
+  if (!vaultToken) return;
+  const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+  res.cookie(VAULT_COOKIE_NAME, vaultToken, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isProd,
+    maxAge: 30 * 24 * 3600 * 1000,
+    path: '/',
+  });
+}
+
 botRouter.use(requireAuth);
 
 botRouter.get('/snapshot', async (req: AuthenticatedRequest, res: Response) => {
-  const snapshot = await botEngine.getFullSnapshot(req.user?.userId, req.user?.email);
-  res.json(snapshot);
+  const fresh = req.query.fresh === '1' || req.query.fresh === 'true';
+  const snapshot = await botEngine.getFullSnapshot(req.user?.userId, req.user?.email, fresh);
+  const vaultToken = req.user?.userId ? upstash.exportEncryptedServerVault(req.user.userId) : undefined;
+  setVaultCookie(res, vaultToken);
+  res.json({
+    ...snapshot,
+    vaultToken,
+  });
 });
 
 botRouter.get('/chart', async (req: AuthenticatedRequest, res: Response) => {
@@ -69,7 +87,9 @@ botRouter.post('/mode', controlLimiter, async (req: AuthenticatedRequest, res: R
     mode,
     confirmationText
   );
-  res.status(result.ok ? 200 : 400).json(result);
+  const vaultToken = upstash.exportEncryptedServerVault(req.user!.userId);
+  setVaultCookie(res, vaultToken);
+  res.status(result.ok ? 200 : 400).json({ ...result, vaultToken });
 });
 
 botRouter.get('/recommended-profile', async (req: AuthenticatedRequest, res: Response) => {
@@ -89,7 +109,9 @@ botRouter.post('/risk-profile', controlLimiter, async (req: AuthenticatedRequest
     req.user!.email,
     profile
   );
-  res.status(result.ok ? 200 : 400).json(result);
+  const vaultToken = upstash.exportEncryptedServerVault(req.user!.userId);
+  setVaultCookie(res, vaultToken);
+  res.status(result.ok ? 200 : 400).json({ ...result, vaultToken });
 });
 
 botRouter.put('/config', controlLimiter, async (req: AuthenticatedRequest, res: Response) => {
@@ -99,7 +121,9 @@ botRouter.put('/config', controlLimiter, async (req: AuthenticatedRequest, res: 
     req.user!.email,
     partial
   );
-  res.status(result.ok ? 200 : 400).json(result);
+  const vaultToken = upstash.exportEncryptedServerVault(req.user!.userId);
+  setVaultCookie(res, vaultToken);
+  res.status(result.ok ? 200 : 400).json({ ...result, vaultToken });
 });
 
 botRouter.get('/watchlist', async (req: AuthenticatedRequest, res: Response) => {

@@ -8,10 +8,10 @@ export function useBotRealtime(isAuthenticated: boolean) {
   const [socketConnected, setSocketConnected] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  const refreshSnapshot = useCallback(async () => {
+  const refreshSnapshot = useCallback(async (fresh = true) => {
     if (!isAuthenticated) return;
     try {
-      const data = await botApi.getSnapshot();
+      const data = await botApi.getSnapshot(fresh);
       setSnapshot(data);
     } catch {
       // handled by caller
@@ -27,11 +27,11 @@ export function useBotRealtime(isAuthenticated: boolean) {
       return;
     }
 
-    void refreshSnapshot();
+    void refreshSnapshot(true);
 
     // Poll snapshot every 15s so Serverless deployments (Vercel) stay updated in real time
     const pollTimer = window.setInterval(() => {
-      void refreshSnapshot();
+      void refreshSnapshot(false);
     }, 15000);
 
     const socket: Socket = io(window.location.origin, {
