@@ -276,6 +276,7 @@ export const DashboardPage: React.FC<Props> = ({
               setActionMsg(msg);
             }}
             compact
+            disabled={Boolean(config.autoAdjustRiskProfile)}
           />
         </div>
 

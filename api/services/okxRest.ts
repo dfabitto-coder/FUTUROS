@@ -501,16 +501,24 @@ export class OkxRestClient {
     return { fromExchange: false, error: res.error, positions: [] };
   }
 
-  // 3. GET /api/v5/market/candles (Cached in memory with 30s TTL; never injects synthetic candles on live/WebSocket ticks)
+  private getCandleCacheTtlMs(bar: string): number {
+    if (bar === '4H' || bar === '1D') return 60 * 60 * 1000; // 1 hour
+    if (bar === '1H') return 15 * 60 * 1000; // 15 minutes
+    if (bar === '15m') return 2 * 60 * 1000; // 2 minutes
+    return 30_000; // 30 seconds for 1m / 5m
+  }
+
+  // 3. GET /api/v5/market/candles (Timeframe-aware in-memory cache: 1h for 4H/1D, 2m for 15m, 30s for 1m/5m)
   public async getCandles(
     instId: string,
-    bar = '5m',
+    bar = '15m',
     limit = 120,
     allowSyntheticFallback = false
   ): Promise<Candle[]> {
     const memKey = `${instId}:${bar}`;
     const memCached = this.candlesMemoryCache.get(memKey);
-    if (memCached && memCached.candles.length >= Math.min(limit, 5) && Date.now() - memCached.ts < 30_000) {
+    const cacheTtlMs = this.getCandleCacheTtlMs(bar);
+    if (memCached && memCached.candles.length >= Math.min(limit, 5) && Date.now() - memCached.ts < cacheTtlMs) {
       return memCached.candles.slice(-limit);
     }
 

@@ -120,6 +120,7 @@ interface Props {
   onRefresh: () => Promise<void>;
   onFeedback?: (msg: string) => void;
   compact?: boolean;
+  disabled?: boolean;
 }
 
 export const RiskProfileSelector: React.FC<Props> = ({
@@ -127,13 +128,15 @@ export const RiskProfileSelector: React.FC<Props> = ({
   onRefresh,
   onFeedback,
   compact = false,
+  disabled = false,
 }) => {
   const [busy, setBusy] = useState(false);
+  const isLocked = busy || disabled;
   const activeProfile = resolveActiveRiskProfile(config);
   const activeOption = RISK_PROFILE_OPTIONS.find((o) => o.id === activeProfile);
 
   const handleSelect = async (profile: RiskProfile) => {
-    if (busy) return;
+    if (isLocked) return;
     setBusy(true);
     try {
       const res = await botApi.setRiskProfile(profile);
@@ -159,9 +162,9 @@ export const RiskProfileSelector: React.FC<Props> = ({
               <button
                 key={opt.id}
                 type="button"
-                disabled={busy}
+                disabled={isLocked}
                 onClick={() => void handleSelect(opt.id)}
-                className={`px-2.5 py-1.5 text-xs font-mono font-bold rounded border transition-colors whitespace-nowrap ${
+                className={`px-2.5 py-1.5 text-xs font-mono font-bold rounded border transition-colors whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed ${
                   isSelected
                     ? opt.activeClass
                     : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
@@ -188,9 +191,16 @@ export const RiskProfileSelector: React.FC<Props> = ({
             Ajusta automáticamente el riesgo por operación, límite de posiciones, Stop-Loss, Take-Profit y Kill Switches. Notifica a Telegram al cambiar.
           </p>
         </div>
-        <span className={`text-xs font-mono font-semibold ${activeOption?.badgeColor || 'text-emerald-400'}`}>
-          Activo: {activeOption?.label.toUpperCase()}
-        </span>
+        <div className="flex flex-col sm:items-end gap-1">
+          <span className={`text-xs font-mono font-semibold ${activeOption?.badgeColor || 'text-emerald-400'}`}>
+            Activo: {activeOption?.label.toUpperCase()}
+          </span>
+          {disabled && (
+            <span className="text-[11px] font-mono text-sky-400">
+              Controlado por Auto-Ajuste 4H
+            </span>
+          )}
+        </div>
       </div>
 
       {/* 5 Selector Cards: Muy Conservador -> Conservador -> Normal -> Arriesgado -> Muy Arriesgado */}
@@ -202,9 +212,9 @@ export const RiskProfileSelector: React.FC<Props> = ({
             <button
               key={opt.id}
               type="button"
-              disabled={busy}
+              disabled={isLocked}
               onClick={() => void handleSelect(opt.id)}
-              className={`text-left rounded-lg border p-3.5 transition-all flex flex-col justify-between gap-3 ${
+              className={`text-left rounded-lg border p-3.5 transition-all flex flex-col justify-between gap-3 disabled:opacity-70 disabled:cursor-not-allowed ${
                 isSelected
                   ? opt.selectedCardClass
                   : 'border-slate-800 bg-[#0B0F17] hover:border-slate-700'

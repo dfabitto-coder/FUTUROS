@@ -30,6 +30,7 @@ export function getCandlesCountFor30Days(timeframe: string): number {
     '15m': 2880, // 30 days * 96 candles/day
     '1H': 720,   // 30 days * 24 candles/day
     '4H': 180,   // 30 days * 6 candles/day
+    '1D': 30,    // 30 days * 1 candle/day
   };
   return map[timeframe] || 8640;
 }

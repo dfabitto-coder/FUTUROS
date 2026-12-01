@@ -24,7 +24,12 @@ import { upstash } from '../services/upstashClient.js';
 import { okxRest } from '../services/okxRest.js';
 import { okxWs } from '../services/okxWebSocket.js';
 import { telegramNotifier } from '../services/telegramNotifier.js';
-import { calculateEMA, calculateRSI } from '../strategy/indicators.js';
+import {
+  calculateATR,
+  calculateEMA,
+  calculatePercentileRank,
+  calculateRSI,
+} from '../strategy/indicators.js';
 import { detectMarketRegime } from '../strategy/regimeDetector.js';
 import { positionManager } from './positionManager.js';
 import { strategyEngine } from './strategyEngine.js';
@@ -51,6 +56,8 @@ export class BotEngine {
   private lastError: string | null = null;
   private lastReconcileTs = 0;
   private lastStrategySwitchTs = 0;
+  private lastAutoAdjustTs = 0;
+  private lastAutoAdjustRegime: MarketRegime | null = null;
   private isShuttingDown = false;
 
   public attachSocketServer(io: SocketIOServer): void {
@@ -101,6 +108,8 @@ export class BotEngine {
       this.lastActivationTs = saved.lastActivation;
       this.lastProcessedCandleTs = saved.lastProcessedCandleTs;
       this.activeInstId = saved.activeInstId || this.activeInstId;
+      this.lastAutoAdjustTs = saved.lastAutoAdjustTs || this.lastAutoAdjustTs;
+      this.lastAutoAdjustRegime = saved.lastAutoAdjustRegime || this.lastAutoAdjustRegime;
       positionManager.setInitialPositions(saved.openPositions || []);
       orderExecutor.hydrateRiskCounters({
         consecutiveErrors: saved.consecutiveOrderErrors,
@@ -217,6 +226,8 @@ export class BotEngine {
       this.lastActivationTs = saved.lastActivation || this.lastActivationTs;
       this.lastProcessedCandleTs = saved.lastProcessedCandleTs || this.lastProcessedCandleTs;
       this.activeInstId = saved.activeInstId || this.activeInstId;
+      this.lastAutoAdjustTs = saved.lastAutoAdjustTs || this.lastAutoAdjustTs;
+      this.lastAutoAdjustRegime = saved.lastAutoAdjustRegime || this.lastAutoAdjustRegime;
       positionManager.setInitialPositions(saved.openPositions || []);
       orderExecutor.hydrateRiskCounters({
         consecutiveErrors: saved.consecutiveOrderErrors,
@@ -266,6 +277,15 @@ export class BotEngine {
           'Reconciliation',
           'No se pudo conectar a OKX tras 3 intentos. Omitiendo reconciliación y continuando con evaluación de velas.'
         );
+      }
+    }
+
+    // 1.5 Autonomous 4H Risk Profile Adjustment (runs once every 24h or upon drastic regime shift when enabled)
+    if (this.config.autoAdjustRiskProfile && (this.state === 'RUNNING' || this.state === 'PAUSED')) {
+      try {
+        await this.autoAdjustRiskProfile();
+      } catch (err) {
+        await this.log('WARN', 'AutoRiskAdjust', `Error en auto-ajuste de perfil: ${(err as Error).message}`);
       }
     }
 
@@ -1275,6 +1295,11 @@ export class BotEngine {
       `${sourceLabel}: ${JSON.stringify(partial)}`
     );
     await this.log('INFO', 'StrategyConfig', `${sourceLabel} aplicada por ${userEmail}.`);
+
+    if (partial.autoAdjustRiskProfile === true) {
+      await this.autoAdjustRiskProfile(true);
+    }
+
     this.broadcastSnapshot();
 
     return {
@@ -1324,6 +1349,170 @@ export class BotEngine {
       profile,
       config: this.config,
       message: tgRes.sent ? `${msg} · Notificación enviada a Telegram` : msg,
+    };
+  }
+
+  /**
+   * Autonomous Multi-Timeframe (4H) Risk Profile Auto-Adjustment:
+   * - Executes at most once every 24 hours OR immediately if a drastic regime shift occurs.
+   * - Analyzes the last 50 4H candles (using in-memory 1-hour cache) via ADX and EMA50/EMA200 distance.
+   * - Maps Strong Trend -> Arriesgado / Muy Arriesgado, Weak/Lateral -> Conservador / Muy Conservador,
+   *   Extreme Volatility -> Conservador.
+   * - Updates Upstash automatically and sends Telegram notification if profile changes.
+   */
+  public async autoAdjustRiskProfile(force = false): Promise<{
+    adjusted: boolean;
+    skipped?: string;
+    profile: RiskProfile;
+    regime: MarketRegime;
+    adx: number;
+    emaSpreadPercent: number;
+    reason?: string;
+  }> {
+    const currentProfile: RiskProfile = this.config.riskProfile || 'normal';
+    if (!force && !this.config.autoAdjustRiskProfile) {
+      return {
+        adjusted: false,
+        skipped: 'auto_adjust_disabled',
+        profile: currentProfile,
+        regime: this.lastAutoAdjustRegime || 'RANGING',
+        adx: 0,
+        emaSpreadPercent: 0,
+      };
+    }
+
+    const trendTf = this.config.trendTimeframe || '4H';
+    const candles4h = await strategyEngine.getTrendCandles(this.activeInstId, trendTf, 200);
+    if (candles4h.length < 30) {
+      return {
+        adjusted: false,
+        skipped: 'insufficient_4h_candles',
+        profile: currentProfile,
+        regime: this.lastAutoAdjustRegime || 'RANGING',
+        adx: 0,
+        emaSpreadPercent: 0,
+      };
+    }
+
+    const recent50 = candles4h.slice(-50);
+    const closesAll = candles4h.map((c) => c.c);
+    const ema50Arr = calculateEMA(closesAll, 50);
+    const ema200Arr = calculateEMA(closesAll, Math.min(200, closesAll.length));
+    const lastIdx = closesAll.length - 1;
+    const ema50Curr = ema50Arr[lastIdx] || closesAll[lastIdx];
+    const ema200Curr = ema200Arr[lastIdx] || ema50Curr;
+    const emaSpreadPercent =
+      ema200Curr > 0
+        ? Number((Math.abs((ema50Curr - ema200Curr) / ema200Curr) * 100).toFixed(2))
+        : 0;
+
+    const regimeAnalysis = detectMarketRegime(recent50);
+    const atrArr = calculateATR(recent50, 14);
+    const atrCurr = atrArr[atrArr.length - 1] || 0;
+    const atrPercentile = calculatePercentileRank(atrArr, atrCurr);
+
+    const isExtremeVolatility =
+      regimeAnalysis.regime === 'HIGH_VOLATILITY' ||
+      regimeAnalysis.bollingerBandwidth >= 6.0 ||
+      (atrPercentile >= 95 && regimeAnalysis.bollingerBandwidth >= 3.5);
+
+    const adx = regimeAnalysis.adx;
+    const currentRegime: MarketRegime = isExtremeVolatility
+      ? 'HIGH_VOLATILITY'
+      : adx >= 23
+      ? ema50Curr >= ema200Curr
+        ? 'TRENDING_UP'
+        : 'TRENDING_DOWN'
+      : 'RANGING';
+
+    const HOURS_24_MS = 24 * 60 * 60 * 1000;
+    const timeElapsed = Date.now() - this.lastAutoAdjustTs >= HOURS_24_MS;
+    const drasticRegimeShift =
+      this.lastAutoAdjustRegime !== null && currentRegime !== this.lastAutoAdjustRegime;
+
+    if (!force && this.lastAutoAdjustTs > 0 && !timeElapsed && !drasticRegimeShift) {
+      return {
+        adjusted: false,
+        skipped: 'cooldown_24h_active',
+        profile: currentProfile,
+        regime: currentRegime,
+        adx,
+        emaSpreadPercent,
+      };
+    }
+
+    let targetProfile: RiskProfile;
+    let marketStateLabel: string;
+
+    if (isExtremeVolatility) {
+      targetProfile = 'conservador';
+      marketStateLabel = 'con Volatilidad Extrema';
+    } else if (adx >= 33 && emaSpreadPercent >= 3.5) {
+      targetProfile = 'muy_arriesgado';
+      marketStateLabel = ema50Curr >= ema200Curr ? 'Alcista' : 'Bajista';
+    } else if (adx >= 25 || (adx >= 22 && emaSpreadPercent >= 2.0)) {
+      targetProfile = 'arriesgado';
+      marketStateLabel = ema50Curr >= ema200Curr ? 'Alcista' : 'Bajista';
+    } else if (adx >= 20 && emaSpreadPercent >= 0.8) {
+      targetProfile = 'normal';
+      marketStateLabel = ema50Curr >= ema200Curr ? 'Alcista' : 'Bajista';
+    } else if (adx < 15 && emaSpreadPercent < 0.6) {
+      targetProfile = 'muy_conservador';
+      marketStateLabel = 'Lateral';
+    } else {
+      targetProfile = 'conservador';
+      marketStateLabel = 'Lateral';
+    }
+
+    this.lastAutoAdjustTs = Date.now();
+    this.lastAutoAdjustRegime = currentRegime;
+
+    const targetDef = RISK_PROFILES[targetProfile];
+    const reason = `Análisis ${trendTf} en ${this.activeInstId}: ADX=${adx}, |EMA50-EMA200|=${emaSpreadPercent}%, Régimen=${currentRegime} (${marketStateLabel})`;
+
+    if (targetProfile === currentProfile) {
+      await this.log(
+        'INFO',
+        'AutoRiskAdjust',
+        `Auto-ajuste evaluado (${reason}): el perfil ${targetDef.label} ya es óptimo.`
+      );
+      return {
+        adjusted: false,
+        skipped: 'already_optimal',
+        profile: targetProfile,
+        regime: currentRegime,
+        adx,
+        emaSpreadPercent,
+        reason,
+      };
+    }
+
+    this.config = await upstash.updateUserStrategyConfig(this.activeUserId, targetDef.config);
+    const logMsg = `🤖 Ajuste Automático: El mercado de ${this.activeInstId} en ${trendTf} está ${marketStateLabel}. Cambié el perfil a ${targetDef.label} para optimizar el riesgo.`;
+
+    await this.recordAudit(
+      this.activeUserId,
+      this.activeUserEmail,
+      'RISK_PROFILE_CHANGE',
+      `${logMsg} (${reason})`
+    );
+    await this.log('SIGNAL', 'AutoRiskAdjust', logMsg);
+    await telegramNotifier.notifyAutoRiskProfileAdjustment(
+      this.activeUserId,
+      this.activeInstId,
+      trendTf,
+      marketStateLabel,
+      targetDef.label
+    );
+    this.broadcastSnapshot();
+
+    return {
+      adjusted: true,
+      profile: targetProfile,
+      regime: currentRegime,
+      adx,
+      emaSpreadPercent,
+      reason,
     };
   }
 
@@ -1920,6 +2109,8 @@ export class BotEngine {
       lastProcessedCandleTs: this.lastProcessedCandleTs,
       openPositions: positionManager.getOpenPositions(),
       activeInstId: this.activeInstId,
+      lastAutoAdjustTs: this.lastAutoAdjustTs,
+      lastAutoAdjustRegime: this.lastAutoAdjustRegime,
     });
     upstash.flushSnapshotSync();
   }

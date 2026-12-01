@@ -6,6 +6,7 @@ import {
   BotState,
   Candle,
   LogEntry,
+  MarketRegime,
   OrderRecord,
   Position,
   StrategyConfig,
@@ -1072,6 +1073,8 @@ export class UpstashRedisService {
     lastProcessedCandleTs: number | null;
     openPositions: Position[];
     activeInstId: string;
+    lastAutoAdjustTs?: number;
+    lastAutoAdjustRegime?: MarketRegime | null;
   }): Promise<void> {
     await this.hset('estado_bot', {
       state: data.state,
@@ -1089,6 +1092,8 @@ export class UpstashRedisService {
       lastProcessedCandleTs: data.lastProcessedCandleTs ? String(data.lastProcessedCandleTs) : '',
       openPositions: JSON.stringify(data.openPositions),
       activeInstId: data.activeInstId,
+      lastAutoAdjustTs: data.lastAutoAdjustTs ? String(data.lastAutoAdjustTs) : '',
+      lastAutoAdjustRegime: data.lastAutoAdjustRegime || '',
       updatedAt: String(Date.now()),
     });
   }
@@ -1109,6 +1114,8 @@ export class UpstashRedisService {
     lastProcessedCandleTs: number | null;
     openPositions: Position[];
     activeInstId: string;
+    lastAutoAdjustTs: number;
+    lastAutoAdjustRegime: MarketRegime | null;
   } | null> {
     const hash = await this.hgetall('estado_bot');
     if (!hash || !hash.state) return null;
@@ -1147,6 +1154,8 @@ export class UpstashRedisService {
       lastProcessedCandleTs: hash.lastProcessedCandleTs ? Number(hash.lastProcessedCandleTs) : null,
       openPositions,
       activeInstId: hash.activeInstId || 'BTC-USDT-SWAP',
+      lastAutoAdjustTs: hash.lastAutoAdjustTs ? Number(hash.lastAutoAdjustTs) : 0,
+      lastAutoAdjustRegime: (hash.lastAutoAdjustRegime as MarketRegime) || null,
     };
   }
 

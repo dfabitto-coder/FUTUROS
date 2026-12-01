@@ -121,6 +121,23 @@ export class TelegramNotifierService {
     );
   }
 
+  public async notifyAutoRiskProfileAdjustment(
+    userId: string,
+    instId: string,
+    timeframe: string,
+    marketStateLabel: string,
+    profileLabel: string
+  ): Promise<{ sent: boolean; reason?: string }> {
+    const message = `🤖 Ajuste Automático: El mercado de ${instId} en ${timeframe} está ${marketStateLabel}. Cambié el perfil a ${profileLabel} para optimizar el riesgo.`;
+    return this.notify(
+      userId,
+      'strategyRecommendation',
+      'Ajuste Automático de Perfil',
+      message,
+      message
+    );
+  }
+
   public async sendTestMessage(
     userId: string,
     overrideToken?: string,

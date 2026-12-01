@@ -1,4 +1,19 @@
-import { InstrumentInfo, RiskProfile, Sector, StrategyConfig } from '../types/index.js';
+import { InstrumentInfo, RiskProfile, Sector, StrategyConfig, SupportedTimeframe } from '../types/index.js';
+
+export const SUPPORTED_TIMEFRAMES: SupportedTimeframe[] = ['1m', '5m', '15m', '1H', '4H', '1D'];
+
+export const MTF_MATRIX_CONFIG = {
+  executionTimeframe: '15m' as const,
+  trendTimeframe: '4H' as const,
+  candleRefreshMs: {
+    '1m': 30_000,
+    '5m': 30_000,
+    '15m': 2 * 60_000,    // 2 minutes
+    '1H': 15 * 60_000,    // 15 minutes
+    '4H': 60 * 60_000,    // 1 hour
+    '1D': 60 * 60_000,    // 1 hour
+  } as Record<SupportedTimeframe, number>,
+};
 
 export const RISK_PROFILES: Record<
   RiskProfile,
@@ -104,8 +119,10 @@ export const DEFAULT_STRATEGY_CONFIG: StrategyConfig = {
   rsiPeriod: 14,
   rsiLongMax: 70,
   rsiShortMin: 30,
-  executionTimeframe: '5m',
-  confirmationTimeframe: '1H',
+  executionTimeframe: MTF_MATRIX_CONFIG.executionTimeframe,
+  confirmationTimeframe: '4H',
+  trendTimeframe: MTF_MATRIX_CONFIG.trendTimeframe,
+  autoAdjustRiskProfile: false,
   enableMultiTimeframeFilter: true,
   enableFundingRateFilter: true,
   maxAdverseFundingRate: 0.0005, // 0.05% per 8h funding interval

@@ -11,6 +11,8 @@ export type RiskProfile =
   | 'arriesgado'
   | 'muy_arriesgado';
 
+export type SupportedTimeframe = '1m' | '5m' | '15m' | '1H' | '4H' | '1D';
+
 export type MarketRegime = 'TRENDING_UP' | 'TRENDING_DOWN' | 'RANGING' | 'HIGH_VOLATILITY';
 
 export type Sector = 'L1' | 'DeFi' | 'Memes' | 'Infra' | 'L2';
@@ -55,8 +57,10 @@ export interface StrategyConfig {
   rsiPeriod: number;
   rsiLongMax: number;
   rsiShortMin: number;
-  executionTimeframe: '1m' | '5m' | '15m' | '1H';
-  confirmationTimeframe: '15m' | '1H' | '4H';
+  executionTimeframe: SupportedTimeframe;
+  confirmationTimeframe: '15m' | '1H' | '4H' | '1D';
+  trendTimeframe?: '15m' | '1H' | '4H' | '1D';
+  autoAdjustRiskProfile?: boolean;
   enableMultiTimeframeFilter: boolean;
   enableFundingRateFilter: boolean;
   maxAdverseFundingRate: number; // e.g. 0.0005 (0.05% per 8h)

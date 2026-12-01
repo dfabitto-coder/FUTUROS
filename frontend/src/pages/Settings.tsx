@@ -367,6 +367,31 @@ export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLi
     }
   };
 
+  const [togglingAutoAdjust, setTogglingAutoAdjust] = useState(false);
+
+  const handleToggleAutoAdjustRisk = async () => {
+    if (togglingAutoAdjust) return;
+    const nextVal = !Boolean(riskForm.autoAdjustRiskProfile);
+    setTogglingAutoAdjust(true);
+    setFeedback(null);
+    setRiskForm((prev) => ({ ...prev, autoAdjustRiskProfile: nextVal }));
+    try {
+      const res = await botApi.updateConfig({ autoAdjustRiskProfile: nextVal });
+      setRiskForm(res.config);
+      setFeedback(
+        nextVal
+          ? '🤖 Modo Auto-Ajuste de Riesgo ACTIVADO: el bot evaluará el mercado en 4H automáticamente cada 24h o ante cambios bruscos.'
+          : 'Modo Auto-Ajuste de Riesgo DESACTIVADO: puedes elegir el perfil manualmente.'
+      );
+      await onRefresh();
+    } catch (err) {
+      setRiskForm((prev) => ({ ...prev, autoAdjustRiskProfile: !nextVal }));
+      setFeedback(`Error cambiando Modo Auto-Ajuste: ${(err as Error).message}`);
+    } finally {
+      setTogglingAutoAdjust(false);
+    }
+  };
+
   const currentTdMode: MarginMode = riskForm.tdMode === 'isolated' ? 'isolated' : 'cross';
 
   return (
@@ -403,7 +428,55 @@ export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLi
         <div className="space-y-4">
           <Section title="Perfil de Riesgo" subtitle="Muy Conservador · Conservador · Normal · Arriesgado · Muy Arriesgado"
             icon={<ShieldAlert className="h-4 w-4 text-emerald-400" />} open={open.perfil} onToggle={() => toggle('perfil')}>
-            <RiskProfileSelector config={config} onRefresh={onRefresh} onFeedback={(msg) => setFeedback(msg)} />
+            <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-slate-100">
+                    Modo Auto-Ajuste de Riesgo
+                  </span>
+                  <span className="px-2 py-0.5 text-[10px] font-mono rounded border border-slate-700 bg-[#111827] text-slate-300">
+                    MTF: {config.executionTimeframe} / {config.trendTimeframe || '4H'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  {riskForm.autoAdjustRiskProfile
+                    ? 'ON: El bot analiza las últimas 50 velas de 4H (ADX + EMA50/200) y cambia el perfil automáticamente cada 24h o ante cambios bruscos.'
+                    : 'OFF: Modo manual activo. Selecciona tú mismo uno de los 5 perfiles de riesgo.'}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-label="Modo Auto-Ajuste de Riesgo"
+                aria-checked={Boolean(riskForm.autoAdjustRiskProfile)}
+                disabled={togglingAutoAdjust}
+                onClick={() => void handleToggleAutoAdjustRisk()}
+                className="flex items-center gap-2.5 px-3 py-2 rounded border border-slate-700 bg-[#111827] hover:border-slate-600 disabled:opacity-50 transition-colors shrink-0 self-start sm:self-center"
+              >
+                <span className="text-xs font-mono font-semibold text-slate-200">
+                  {riskForm.autoAdjustRiskProfile ? 'ON (Autónomo)' : 'OFF (Manual)'}
+                </span>
+                <span
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                    riskForm.autoAdjustRiskProfile ? 'bg-emerald-500' : 'bg-slate-600'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                      riskForm.autoAdjustRiskProfile ? 'translate-x-4' : 'translate-x-1'
+                    }`}
+                  />
+                </span>
+              </button>
+            </div>
+
+            <RiskProfileSelector
+              config={config}
+              onRefresh={onRefresh}
+              onFeedback={(msg) => setFeedback(msg)}
+              disabled={Boolean(riskForm.autoAdjustRiskProfile)}
+            />
 
             <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-4 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">

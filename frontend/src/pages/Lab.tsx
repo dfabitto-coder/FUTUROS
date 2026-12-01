@@ -526,6 +526,8 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
               <option value="5m">5m</option>
               <option value="15m">15m</option>
               <option value="1H">1H</option>
+              <option value="4H">4H</option>
+              <option value="1D">1D</option>
             </select>
           </div>
 
