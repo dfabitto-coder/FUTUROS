@@ -417,7 +417,7 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
               Laboratorio Offline: Backtesting y Comparador de Perfiles de Riesgo
             </h2>
             <p className="text-xs text-slate-400">
-              Simula y compara los perfiles Conservador, Normal y Arriesgado en el pasado antes de aplicarlos en vivo.
+              Simula y compara los 5 perfiles de riesgo (Muy Conservador a Muy Arriesgado) antes de aplicarlos en vivo.
             </p>
           </div>
 
@@ -439,7 +439,7 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
               className="px-3.5 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-40 rounded transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Trophy className="h-3.5 w-3.5" />
-              {runningMode === 'compare' ? 'Comparando...' : 'Comparar los 3 Perfiles'}
+              {runningMode === 'compare' ? 'Comparando...' : 'Comparar los 5 Perfiles'}
             </button>
 
             <button
@@ -471,11 +471,11 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
               Perfil de Riesgo para Simulación de Backtest
             </div>
             <div className="text-[11px] text-slate-400">
-              Selecciona el perfil a evaluar o pulsa &quot;Comparar los 3 Perfiles&quot; para ver cuál fue más rentable.
+              Selecciona el perfil a evaluar o pulsa &quot;Comparar los 5 Perfiles&quot; para ver cuál fue más rentable.
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-1.5 p-1 bg-[#111827] rounded border border-slate-800 w-full sm:w-auto">
+          <div className="flex flex-wrap gap-1.5 p-1 bg-[#111827] rounded border border-slate-800 w-full sm:w-auto">
             {RISK_PROFILE_OPTIONS.map((opt) => {
               const isSelected = selectedRiskProfile === opt.id;
               return (
@@ -620,7 +620,7 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
                 Comparativa Histórica de Perfiles ({profileComparison.instId} · {profileComparison.timeframe} · {profileComparison.candlesCount ?? 0} velas)
               </h3>
               <p className="text-xs text-slate-400">
-                Compara el rendimiento histórico de los 3 perfiles antes de activarlos en vivo.
+                Compara el rendimiento histórico de los 5 perfiles antes de activarlos en vivo.
               </p>
             </div>
           </div>

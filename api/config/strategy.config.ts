@@ -8,6 +8,23 @@ export const RISK_PROFILES: Record<
     config: Partial<StrategyConfig>;
   }
 > = {
+  muy_conservador: {
+    id: 'muy_conservador',
+    label: 'Muy Conservador',
+    config: {
+      riskProfile: 'muy_conservador',
+      riskPercent: 0.25,
+      maxTotalOpenPositions: 1,
+      stopLossPercent: 0.8,
+      takeProfitPercent: 1.5,
+      trailingStopPercent: 0.4,
+      breakEvenTriggerPercent: 0.5,
+      maxDailyLossPercentDemo: 1.0,
+      maxDailyLossPercentLive: 0.75,
+      maxOpenPositionsPerSector: 1,
+      maxConsecutiveLosses: 2,
+    },
+  },
   conservador: {
     id: 'conservador',
     label: 'Conservador',
@@ -57,6 +74,23 @@ export const RISK_PROFILES: Record<
       maxDailyLossPercentLive: 3.0,
       maxOpenPositionsPerSector: 3,
       maxConsecutiveLosses: 4,
+    },
+  },
+  muy_arriesgado: {
+    id: 'muy_arriesgado',
+    label: 'Muy Arriesgado',
+    config: {
+      riskProfile: 'muy_arriesgado',
+      riskPercent: 3.0,
+      maxTotalOpenPositions: 8,
+      stopLossPercent: 4.0,
+      takeProfitPercent: 8.0,
+      trailingStopPercent: 2.0,
+      breakEvenTriggerPercent: 2.4,
+      maxDailyLossPercentDemo: 8.0,
+      maxDailyLossPercentLive: 4.0,
+      maxOpenPositionsPerSector: 4,
+      maxConsecutiveLosses: 5,
     },
   },
 };

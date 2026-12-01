@@ -72,6 +72,16 @@ botRouter.post('/mode', controlLimiter, async (req: AuthenticatedRequest, res: R
   res.status(result.ok ? 200 : 400).json(result);
 });
 
+botRouter.get('/recommended-profile', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const instId = typeof req.query.instId === 'string' ? req.query.instId.trim() : '';
+    const recommendation = await botEngine.getRecommendedProfile(instId);
+    res.json({ ok: true, ...recommendation });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: (err as Error).message });
+  }
+});
+
 botRouter.post('/risk-profile', controlLimiter, async (req: AuthenticatedRequest, res: Response) => {
   const { profile } = req.body as { profile: RiskProfile };
   const result = await botEngine.applyRiskProfile(

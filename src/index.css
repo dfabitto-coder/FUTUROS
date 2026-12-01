@@ -296,6 +296,15 @@ body.light-theme,
   color: #FFFFFF !important;
 }
 
+.light-theme .bg-orange-600 {
+  background-color: #EA580C !important;
+  color: #FFFFFF !important;
+}
+
+.light-theme .text-orange-400 {
+  color: #C2410C !important;
+}
+
 .light-theme .bg-amber-400 {
   background-color: #F59E0B !important;
   color: #0F172A !important;

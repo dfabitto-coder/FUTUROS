@@ -6,6 +6,7 @@ import {
   BotStatusSnapshot,
   Candle,
   LogEntry,
+  MarketRegime,
   OrderRecord,
   Position,
   RiskProfile,
@@ -23,6 +24,8 @@ import { upstash } from '../services/upstashClient.js';
 import { okxRest } from '../services/okxRest.js';
 import { okxWs } from '../services/okxWebSocket.js';
 import { telegramNotifier } from '../services/telegramNotifier.js';
+import { calculateEMA, calculateRSI } from '../strategy/indicators.js';
+import { detectMarketRegime } from '../strategy/regimeDetector.js';
 import { positionManager } from './positionManager.js';
 import { strategyEngine } from './strategyEngine.js';
 import { orderExecutor } from './orderExecutor.js';
@@ -1282,7 +1285,7 @@ export class BotEngine {
   }
 
   /**
-   * Applies one of the 3 predefined Risk Profiles (Conservador, Normal, Arriesgado),
+   * Applies one of the 5 predefined Risk Profiles (Muy Conservador, Conservador, Normal, Arriesgado, Muy Arriesgado),
    * updates strategy.config parameters in Upstash, logs the event, and notifies Telegram:
    * "⚙️ Perfil de riesgo cambiado a [Perfil]"
    */
@@ -1321,6 +1324,346 @@ export class BotEngine {
       profile,
       config: this.config,
       message: tgRes.sent ? `${msg} · Notificación enviada a Telegram` : msg,
+    };
+  }
+
+  /**
+   * Analyzes the last 100 15m candles of the target pair, detects the current market regime
+   * using EMAs & RSI, runs a fast in-memory backtest across all 5 risk profiles,
+   * and returns the recommended profile ID along with metrics and reasoning.
+   */
+  public async getRecommendedProfile(instId: string): Promise<{
+    recommendedProfile: RiskProfile;
+    profileId: RiskProfile;
+    label: string;
+    instId: string;
+    timeframe: string;
+    candlesAnalyzed: number;
+    regime: MarketRegime;
+    regimeLabel: string;
+    reason: string;
+    indicators: {
+      emaFast: number;
+      emaSlow: number;
+      rsi: number;
+    };
+    metrics: {
+      profitFactor: number;
+      winRate: number;
+      maxDrawdown: number;
+      netPnlPercent: number;
+      totalTrades: number;
+    };
+    comparisons: Array<{
+      profile: RiskProfile;
+      label: string;
+      profitFactor: number;
+      winRate: number;
+      maxDrawdown: number;
+      netPnlPercent: number;
+      totalTrades: number;
+      score: number;
+    }>;
+  }> {
+    const targetInstId = instId || this.activeInstId || 'BTC-USDT-SWAP';
+    let rawCandles = await okxRest.getCandles(targetInstId, '15m', 100, false);
+    if (rawCandles.length < 40) {
+      rawCandles = await okxRest.getCandles(targetInstId, '15m', 100, true);
+    }
+
+    const candles = [...rawCandles]
+      .sort((a, b) => a.ts - b.ts)
+      .slice(-100);
+
+    const closes = candles.map((c) => c.c);
+    const emaFastPeriod = this.config.emaFast || 20;
+    const emaSlowPeriod = this.config.emaSlow || 50;
+    const rsiPeriod = this.config.rsiPeriod || 14;
+
+    const emaFastArr = calculateEMA(closes, emaFastPeriod);
+    const emaSlowArr = calculateEMA(closes, emaSlowPeriod);
+    const rsiArr = calculateRSI(closes, rsiPeriod);
+    const regimeAnalysis = detectMarketRegime(candles);
+
+    const lastIdx = Math.max(0, closes.length - 1);
+    const emaFastCurr = Number((emaFastArr[lastIdx] || closes[lastIdx] || 0).toFixed(4));
+    const emaSlowCurr = Number((emaSlowArr[lastIdx] || closes[lastIdx] || 0).toFixed(4));
+    const rsiCurr = Number((rsiArr[lastIdx] ?? 50).toFixed(1));
+
+    let regime: MarketRegime = regimeAnalysis.regime;
+    if (regime !== 'HIGH_VOLATILITY') {
+      const emaSpreadPct =
+        emaSlowCurr > 0 ? ((emaFastCurr - emaSlowCurr) / emaSlowCurr) * 100 : 0;
+      if (regime === 'TRENDING_UP' || (emaSpreadPct > 0.15 && rsiCurr >= 52)) {
+        regime = 'TRENDING_UP';
+      } else if (regime === 'TRENDING_DOWN' || (emaSpreadPct < -0.15 && rsiCurr <= 48)) {
+        regime = 'TRENDING_DOWN';
+      } else {
+        regime = 'RANGING';
+      }
+    }
+
+    const regimeLabelMap: Record<MarketRegime, string> = {
+      TRENDING_UP: 'Tendencia Alcista',
+      TRENDING_DOWN: 'Tendencia Bajista',
+      RANGING: 'Mercado Lateral',
+      HIGH_VOLATILITY: 'Alta Volatilidad',
+    };
+    const regimeLabel = regimeLabelMap[regime];
+    const isTrending = regime === 'TRENDING_UP' || regime === 'TRENDING_DOWN';
+
+    // Precompute deterministic entry signals across the 100 15m candles
+    const warmup = Math.min(20, Math.max(5, candles.length - 10));
+    const signals: Array<'LONG' | 'SHORT' | 'NONE'> = new Array(candles.length).fill('NONE');
+    for (let i = warmup; i < candles.length; i++) {
+      const fCurr = emaFastArr[i];
+      const fPrev = emaFastArr[i - 1];
+      const sCurr = emaSlowArr[i];
+      const sPrev = emaSlowArr[i - 1];
+      const rCurr = rsiArr[i];
+      const rPrev = rsiArr[i - 1];
+
+      const crossedAbove = fPrev <= sPrev && fCurr > sCurr;
+      const crossedBelow = fPrev >= sPrev && fCurr < sCurr;
+      const bullPullback = fCurr > sCurr && rPrev <= 48 && rCurr > 48 && rCurr < 70;
+      const bearBounce = fCurr < sCurr && rPrev >= 52 && rCurr < 52 && rCurr > 30;
+      const spreadPct = sCurr > 0 ? Math.abs((fCurr - sCurr) / sCurr) * 100 : 0;
+      const rangeOversold = spreadPct < 0.35 && rPrev <= 34 && rCurr > 34;
+      const rangeOverbought = spreadPct < 0.35 && rPrev >= 66 && rCurr < 66;
+
+      if ((crossedAbove && rCurr < 72) || bullPullback || rangeOversold) {
+        signals[i] = 'LONG';
+      } else if ((crossedBelow && rCurr > 28) || bearBounce || rangeOverbought) {
+        signals[i] = 'SHORT';
+      }
+    }
+
+    const feeRate = 0.0005;
+    const slippageRate = 0.0003;
+    const profileIds: RiskProfile[] = [
+      'muy_conservador',
+      'conservador',
+      'normal',
+      'arriesgado',
+      'muy_arriesgado',
+    ];
+
+    const comparisons = profileIds.map((profileId) => {
+      const def = RISK_PROFILES[profileId];
+      const riskPct = def.config.riskPercent ?? 1.0;
+      const slPct = def.config.stopLossPercent ?? 2.0;
+      const tpPct = def.config.takeProfitPercent ?? 4.0;
+      const trailPct = def.config.trailingStopPercent ?? 1.0;
+      const bePct = def.config.breakEvenTriggerPercent ?? 1.2;
+
+      const startBalance = 10_000;
+      let balance = startBalance;
+      let peakEquity = startBalance;
+      let maxDrawdown = 0;
+      let grossProfit = 0;
+      let grossLoss = 0;
+      let wins = 0;
+      let totalTrades = 0;
+
+      let openPos: {
+        side: 'long' | 'short';
+        entryPx: number;
+        notional: number;
+        slPx: number;
+        tpPx: number;
+        highestPx: number;
+        lowestPx: number;
+        beActive: boolean;
+      } | null = null;
+
+      const closeTrade = (rawExitPx: number) => {
+        if (!openPos) return;
+        const effExit =
+          openPos.side === 'long'
+            ? rawExitPx * (1 - slippageRate)
+            : rawExitPx * (1 + slippageRate);
+        const pctMove =
+          openPos.side === 'long'
+            ? (effExit - openPos.entryPx) / openPos.entryPx
+            : (openPos.entryPx - effExit) / openPos.entryPx;
+        const fees = openPos.notional * feeRate * 2;
+        const pnl = openPos.notional * pctMove - fees;
+        balance += pnl;
+        totalTrades++;
+        if (pnl > 0) {
+          wins++;
+          grossProfit += pnl;
+        } else {
+          grossLoss += Math.abs(pnl);
+        }
+        openPos = null;
+      };
+
+      for (let i = warmup; i < candles.length; i++) {
+        const c = candles[i];
+
+        if (openPos) {
+          if (openPos.side === 'long') {
+            openPos.highestPx = Math.max(openPos.highestPx, c.h);
+            const gainPct = ((openPos.highestPx - openPos.entryPx) / openPos.entryPx) * 100;
+            if (!openPos.beActive && gainPct >= bePct) {
+              openPos.slPx = openPos.entryPx;
+              openPos.beActive = true;
+            }
+            if (gainPct >= trailPct) {
+              const candSl = openPos.highestPx * (1 - trailPct / 100);
+              if (candSl > openPos.slPx) openPos.slPx = candSl;
+            }
+            if (c.l <= openPos.slPx) {
+              closeTrade(openPos.slPx);
+            } else if (c.h >= openPos.tpPx) {
+              closeTrade(openPos.tpPx);
+            }
+          } else {
+            openPos.lowestPx = Math.min(openPos.lowestPx, c.l);
+            const gainPct = ((openPos.entryPx - openPos.lowestPx) / openPos.entryPx) * 100;
+            if (!openPos.beActive && gainPct >= bePct) {
+              openPos.slPx = openPos.entryPx;
+              openPos.beActive = true;
+            }
+            if (gainPct >= trailPct) {
+              const candSl = openPos.lowestPx * (1 + trailPct / 100);
+              if (candSl < openPos.slPx) openPos.slPx = candSl;
+            }
+            if (c.h >= openPos.slPx) {
+              closeTrade(openPos.slPx);
+            } else if (c.l <= openPos.tpPx) {
+              closeTrade(openPos.tpPx);
+            }
+          }
+        }
+
+        const sig = signals[i];
+        if (openPos) {
+          if (
+            (openPos.side === 'long' && sig === 'SHORT') ||
+            (openPos.side === 'short' && sig === 'LONG')
+          ) {
+            closeTrade(c.c);
+          }
+        }
+
+        if (!openPos && (sig === 'LONG' || sig === 'SHORT') && balance > 0) {
+          const side: 'long' | 'short' = sig === 'LONG' ? 'long' : 'short';
+          const effEntry = side === 'long' ? c.c * (1 + slippageRate) : c.c * (1 - slippageRate);
+          const riskUsdt = balance * (riskPct / 100);
+          const notional = Math.min(balance * 5, riskUsdt / (slPct / 100));
+          openPos = {
+            side,
+            entryPx: effEntry,
+            notional,
+            slPx: side === 'long' ? effEntry * (1 - slPct / 100) : effEntry * (1 + slPct / 100),
+            tpPx: side === 'long' ? effEntry * (1 + tpPct / 100) : effEntry * (1 - tpPct / 100),
+            highestPx: effEntry,
+            lowestPx: effEntry,
+            beActive: false,
+          };
+        }
+
+        const unrealized = openPos
+          ? openPos.notional *
+            (openPos.side === 'long'
+              ? (c.c - openPos.entryPx) / openPos.entryPx
+              : (openPos.entryPx - c.c) / openPos.entryPx)
+          : 0;
+        const equity = balance + unrealized;
+        peakEquity = Math.max(peakEquity, equity);
+        const dd = peakEquity > 0 ? ((peakEquity - equity) / peakEquity) * 100 : 0;
+        maxDrawdown = Math.max(maxDrawdown, dd);
+      }
+
+      if (openPos && candles.length > 0) {
+        closeTrade(candles[candles.length - 1].c);
+      }
+
+      const profitFactor =
+        grossLoss > 0
+          ? Number((grossProfit / grossLoss).toFixed(2))
+          : grossProfit > 0
+          ? 3.0
+          : 1.0;
+      const winRate =
+        totalTrades > 0 ? Number(((wins / totalTrades) * 100).toFixed(1)) : 0;
+      const netPnlPercent = Number((((balance - startBalance) / startBalance) * 100).toFixed(2));
+      const maxDdRounded = Number(maxDrawdown.toFixed(2));
+
+      // Balance score:
+      // - Ranging/Volatile: strictly penalize large drawdowns and excessive risk exposure
+      // - Trending: reward net profit & profit factor while keeping drawdown controlled
+      const score = isTrending
+        ? Number(
+            (
+              netPnlPercent * 3.5 +
+              profitFactor * 20 +
+              winRate * 0.2 -
+              maxDdRounded * 1.5
+            ).toFixed(2)
+          )
+        : Number(
+            (
+              profitFactor * 16 +
+              winRate * 0.25 +
+              netPnlPercent * 1.5 -
+              maxDdRounded * 5.0 -
+              riskPct * 3.5
+            ).toFixed(2)
+          );
+
+      return {
+        profile: profileId,
+        label: def.label,
+        profitFactor,
+        winRate,
+        maxDrawdown: maxDdRounded,
+        netPnlPercent,
+        totalTrades,
+        score,
+      };
+    });
+
+    const sorted = [...comparisons].sort((a, b) => b.score - a.score);
+    const best = sorted[0];
+
+    const netSign = best.netPnlPercent >= 0 ? '+' : '';
+    let reason: string;
+    if (regime === 'RANGING') {
+      reason = `se detectó un mercado lateral (EMA${emaFastPeriod}/EMA${emaSlowPeriod} sin tendencia clara, RSI=${rsiCurr}) y en el backtest rápido de 100 velas (15m) logró controlar mejor el riesgo con Drawdown Máx. de ${best.maxDrawdown}% (Profit Factor ${best.profitFactor}, Win Rate ${best.winRate}%), evitando falsas señales.`;
+    } else if (regime === 'HIGH_VOLATILITY') {
+      reason = `se detectó alta volatilidad (RSI=${rsiCurr}, ADX=${regimeAnalysis.adx}) y protege mejor el capital limitando el Drawdown Máx. a ${best.maxDrawdown}% (Profit Factor ${best.profitFactor}, Win Rate ${best.winRate}%).`;
+    } else {
+      reason = `se detectó ${regimeLabel.toLowerCase()} (EMA${emaFastPeriod} ${
+        regime === 'TRENDING_UP' ? '>' : '<'
+      } EMA${emaSlowPeriod}, RSI=${rsiCurr}) y obtuvo el mejor balance rentabilidad/riesgo en 100 velas de 15m (Retorno ${netSign}${best.netPnlPercent}%, Profit Factor ${best.profitFactor}, Win Rate ${best.winRate}%, DD Máx. ${best.maxDrawdown}%).`;
+    }
+
+    return {
+      recommendedProfile: best.profile,
+      profileId: best.profile,
+      label: best.label,
+      instId: targetInstId,
+      timeframe: '15m',
+      candlesAnalyzed: candles.length,
+      regime,
+      regimeLabel,
+      reason,
+      indicators: {
+        emaFast: emaFastCurr,
+        emaSlow: emaSlowCurr,
+        rsi: rsiCurr,
+      },
+      metrics: {
+        profitFactor: best.profitFactor,
+        winRate: best.winRate,
+        maxDrawdown: best.maxDrawdown,
+        netPnlPercent: best.netPnlPercent,
+        totalTrades: best.totalTrades,
+      },
+      comparisons: sorted,
     };
   }
 

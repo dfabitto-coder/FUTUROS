@@ -11,11 +11,15 @@ import {
   Moon,
   Bell,
   ChevronDown,
+  Sparkles,
+  Check,
 } from 'lucide-react';
 import {
   FullBotSnapshot,
   MarginMode,
+  MarketRegime,
   OkxAccountConfig,
+  RiskProfile,
   StrategyConfig,
   TradingMode,
 } from '../types/index';
@@ -142,6 +146,24 @@ export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLi
     okxWebSocket: { connected: boolean; endpoint: string; disconnectedSeconds: number };
   } | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [analysisPair, setAnalysisPair] = useState<string>(status.activeInstId || 'BTC-USDT-SWAP');
+  const [analyzingProfile, setAnalyzingProfile] = useState(false);
+  const [applyingSuggested, setApplyingSuggested] = useState(false);
+  const [profileSuggestion, setProfileSuggestion] = useState<{
+    recommendedProfile: RiskProfile;
+    label: string;
+    instId: string;
+    regime: MarketRegime;
+    regimeLabel: string;
+    reason: string;
+    metrics: {
+      profitFactor: number;
+      winRate: number;
+      maxDrawdown: number;
+      netPnlPercent: number;
+      totalTrades: number;
+    };
+  } | null>(null);
   const [isLightTheme, setIsLightTheme] = useState<boolean>(() => {
     try { return localStorage.getItem('app-theme') === 'light'; } catch { return false; }
   });
@@ -308,6 +330,43 @@ export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLi
     await persistWatchlistSelection(selectedPairs);
   };
 
+  const handleAnalyzeMarketProfile = async () => {
+    setAnalyzingProfile(true);
+    setFeedback(null);
+    try {
+      const targetPair = analysisPair || status.activeInstId || 'BTC-USDT-SWAP';
+      const rec = await botApi.getRecommendedProfile(targetPair);
+      setProfileSuggestion({
+        recommendedProfile: rec.recommendedProfile,
+        label: rec.label,
+        instId: rec.instId,
+        regime: rec.regime,
+        regimeLabel: rec.regimeLabel,
+        reason: rec.reason,
+        metrics: rec.metrics,
+      });
+    } catch (err) {
+      setFeedback(`Error analizando mercado: ${(err as Error).message}`);
+    } finally {
+      setAnalyzingProfile(false);
+    }
+  };
+
+  const handleApplySuggestedProfile = async () => {
+    if (!profileSuggestion || applyingSuggested) return;
+    setApplyingSuggested(true);
+    setFeedback(null);
+    try {
+      const res = await botApi.setRiskProfile(profileSuggestion.recommendedProfile);
+      setFeedback(res.message);
+      await onRefresh();
+    } catch (err) {
+      setFeedback(`Error aplicando perfil sugerido: ${(err as Error).message}`);
+    } finally {
+      setApplyingSuggested(false);
+    }
+  };
+
   const currentTdMode: MarginMode = riskForm.tdMode === 'isolated' ? 'isolated' : 'cross';
 
   return (
@@ -342,9 +401,78 @@ export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLi
       {/* ================= TAB: OPERACIÓN ================= */}
       {activeTab === 'operacion' && (
         <div className="space-y-4">
-          <Section title="Perfil de Riesgo" subtitle="Conservador · Normal · Arriesgado"
+          <Section title="Perfil de Riesgo" subtitle="Muy Conservador · Conservador · Normal · Arriesgado · Muy Arriesgado"
             icon={<ShieldAlert className="h-4 w-4 text-emerald-400" />} open={open.perfil} onToggle={() => toggle('perfil')}>
             <RiskProfileSelector config={config} onRefresh={onRefresh} onFeedback={(msg) => setFeedback(msg)} />
+
+            <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-semibold text-slate-100 flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                    Recomendación Automática de Perfil
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Evalúa las últimas 100 velas de 15m (EMAs + RSI) y simula los 5 perfiles para sugerir el más adecuado.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Par para analizar perfil recomendado"
+                    value={analysisPair}
+                    onChange={(e) => setAnalysisPair(e.target.value)}
+                    className="rounded border border-slate-700 bg-[#111827] px-2.5 py-1.5 text-xs font-mono text-slate-100"
+                  >
+                    {(selectedPairs.length > 0 ? selectedPairs : [status.activeInstId || 'BTC-USDT-SWAP']).map((pair) => (
+                      <option key={pair} value={pair}>
+                        {pair}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    disabled={analyzingProfile}
+                    onClick={() => void handleAnalyzeMarketProfile()}
+                    className="px-3.5 py-1.5 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-50 rounded transition-colors flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Sparkles className={`h-3.5 w-3.5 ${analyzingProfile ? 'animate-spin' : ''}`} />
+                    {analyzingProfile ? 'Analizando mercado...' : 'Analizar mercado y sugerir perfil'}
+                  </button>
+                </div>
+              </div>
+
+              {profileSuggestion && (
+                <div className="rounded-md border border-sky-500/40 bg-sky-950/20 p-3.5 space-y-2.5 text-xs">
+                  <div className="text-sky-200 leading-relaxed font-medium">
+                    💡 El bot sugiere usar el perfil{' '}
+                    <span className="font-bold text-slate-100">{profileSuggestion.label}</span>{' '}
+                    para <span className="font-mono font-bold text-slate-100">{profileSuggestion.instId}</span>{' '}
+                    porque {profileSuggestion.reason}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-sky-500/20">
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-300 tabular-nums">
+                      <span>Régimen: <strong className="text-sky-300">{profileSuggestion.regimeLabel}</strong></span>
+                      <span>PF: <strong className="text-emerald-400">{profileSuggestion.metrics.profitFactor}</strong></span>
+                      <span>Win Rate: <strong className="text-slate-100">{profileSuggestion.metrics.winRate}%</strong></span>
+                      <span>DD Máx: <strong className="text-rose-400">-{profileSuggestion.metrics.maxDrawdown}%</strong></span>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={applyingSuggested}
+                      onClick={() => void handleApplySuggestedProfile()}
+                      className="px-3 py-1.5 text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 rounded transition-colors flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      {applyingSuggested ? 'Aplicando...' : `Aplicar ${profileSuggestion.label}`}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </Section>
 
           <form onSubmit={handleSaveRiskLimits}>

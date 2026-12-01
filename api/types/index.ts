@@ -4,7 +4,12 @@ export type TradingMode = 'demo' | 'live';
 
 export type MarginMode = 'cross' | 'isolated';
 
-export type RiskProfile = 'conservador' | 'normal' | 'arriesgado';
+export type RiskProfile =
+  | 'muy_conservador'
+  | 'conservador'
+  | 'normal'
+  | 'arriesgado'
+  | 'muy_arriesgado';
 
 export type MarketRegime = 'TRENDING_UP' | 'TRENDING_DOWN' | 'RANGING' | 'HIGH_VOLATILITY';
 

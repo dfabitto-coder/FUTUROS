@@ -86,7 +86,13 @@ proposalsRouter.post('/compare-profiles', async (req: AuthenticatedRequest, res:
 
     const { candles } = await loadOrDownloadHistoricalCandles(targetInstId, targetTf, count);
 
-    const profiles: RiskProfile[] = ['conservador', 'normal', 'arriesgado'];
+    const profiles: RiskProfile[] = [
+      'muy_conservador',
+      'conservador',
+      'normal',
+      'arriesgado',
+      'muy_arriesgado',
+    ];
     const comparisons = [];
 
     for (const prof of profiles) {

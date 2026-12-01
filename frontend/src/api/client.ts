@@ -180,6 +180,41 @@ export const botApi = {
         body: JSON.stringify({ profile }),
       }
     ),
+  getRecommendedProfile: (instId?: string) =>
+    apiRequest<{
+      ok: boolean;
+      recommendedProfile: RiskProfile;
+      profileId: RiskProfile;
+      label: string;
+      instId: string;
+      timeframe: string;
+      candlesAnalyzed: number;
+      regime: MarketRegime;
+      regimeLabel: string;
+      reason: string;
+      indicators: {
+        emaFast: number;
+        emaSlow: number;
+        rsi: number;
+      };
+      metrics: {
+        profitFactor: number;
+        winRate: number;
+        maxDrawdown: number;
+        netPnlPercent: number;
+        totalTrades: number;
+      };
+      comparisons: Array<{
+        profile: RiskProfile;
+        label: string;
+        profitFactor: number;
+        winRate: number;
+        maxDrawdown: number;
+        netPnlPercent: number;
+        totalTrades: number;
+        score: number;
+      }>;
+    }>(`/api/bot/recommended-profile${instId ? `?instId=${encodeURIComponent(instId)}` : ''}`),
   updateConfig: (partial: Partial<StrategyConfig>) =>
     apiRequest<{ ok: boolean; config: StrategyConfig; message: string }>('/api/bot/config', {
       method: 'PUT',
