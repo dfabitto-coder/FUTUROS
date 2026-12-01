@@ -60,7 +60,7 @@ export class OrderExecutor {
     strategyId: string;
     reason: string;
     candleTs: number;
-  }): Promise<{ ok: boolean; order?: OrderRecord; error?: string }> {
+  }): Promise<{ ok: boolean; order?: OrderRecord; error?: string; alreadyProcessedOnCandle?: boolean }> {
     const clOrdId = this.generateClOrdId(params.instId, params.side, params.candleTs);
     const orderSide: 'buy' | 'sell' = params.side === 'long' ? 'buy' : 'sell';
 
@@ -81,12 +81,13 @@ export class OrderExecutor {
       reason: params.reason,
     });
 
-    // Only retry if it was a transient network failure (not a deterministic OKX API code rejection)
+    // Only retry if it was a transient network failure (not duplicate-on-candle or deterministic OKX rejection)
     const isDeterministicRejection =
-      res.error &&
-      (res.error.startsWith('Error 5') ||
-        res.error.includes('credenciales') ||
-        res.error.includes('Simple'));
+      res.alreadyProcessedOnCandle ||
+      (res.error &&
+        (res.error.startsWith('Error 5') ||
+          res.error.includes('credenciales') ||
+          res.error.includes('Simple')));
 
     if (!res.ok && !isDeterministicRejection) {
       const existsCheck = await okxRest.checkOrderExistsByClOrdId(
@@ -95,7 +96,22 @@ export class OrderExecutor {
         params.instId,
         clOrdId
       );
-      if (!existsCheck.exists) {
+      if (existsCheck.exists && existsCheck.order) {
+        res = {
+          ok: true,
+          order: {
+            ...existsCheck.order,
+            side: orderSide,
+            posSide: params.side,
+            sz: existsCheck.order.sz > 0 ? existsCheck.order.sz : params.sz,
+            px: existsCheck.order.px > 0 ? existsCheck.order.px : params.entryPx,
+            stopLossPx: params.stopLossPx,
+            takeProfitPx: params.takeProfitPx,
+            strategyId: params.strategyId,
+            reason: params.reason,
+          },
+        };
+      } else if (!existsCheck.exists) {
         res = await okxRest.placeOrder({
           userId: params.userId,
           mode: params.mode,
@@ -119,6 +135,14 @@ export class OrderExecutor {
       this.recordOrderTimestamp();
       await upstash.pushOrder(res.order);
       return { ok: true, order: res.order };
+    }
+
+    if (res.alreadyProcessedOnCandle) {
+      return {
+        ok: false,
+        alreadyProcessedOnCandle: true,
+        error: res.error || 'Señal ya ejecutada previamente en esta vela.',
+      };
     }
 
     this.consecutiveErrors += 1;

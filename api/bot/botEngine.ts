@@ -356,6 +356,18 @@ export class BotEngine {
           ? await okxWs.pollLatestCandlesOnce(pollablePairs, execTf)
           : new Map<string, Candle>();
 
+      const livePxByPair = new Map<string, number>();
+      if (positionManager.getOpenPositions().length > 0) {
+        try {
+          const liveTickers = await okxRest.getSwapTickers24h(true);
+          for (const t of liveTickers) {
+            livePxByPair.set(t.instId, t.lastPx);
+          }
+        } catch {
+          // Fallback to candle close if live ticker fetch fails
+        }
+      }
+
       for (const instId of this.watchlist) {
         await this.log('INFO', 'CronTick', `Evaluando ${instId}...`);
 
@@ -369,6 +381,18 @@ export class BotEngine {
           (candles.length > 0 ? candles[candles.length - 1] : null);
 
         if (!latestCandle) {
+          const livePxOnly = livePxByPair.get(instId);
+          if (livePxOnly && positionManager.getPositionByInstId(instId)) {
+            const liveTickRes = await positionManager.evaluatePriceTick({
+              userId: this.activeUserId,
+              instId,
+              markPx: livePxOnly,
+              config: this.config,
+            });
+            for (const stopLog of liveTickRes.updatedStopLogs) {
+              await this.log('INFO', 'PositionManager', stopLog);
+            }
+          }
           await this.log(
             'INFO',
             'CronTick',
@@ -384,11 +408,11 @@ export class BotEngine {
         strategyEngine.ingestCandle(instId, latestCandle);
         this.lastProcessedCandleTs = Date.now();
 
-        // Evaluate open positions for SL/TP/Break-Even/Trailing Stop
+        // Evaluate open positions for SL/TP/Break-Even/Trailing Stop using live mark/last price
         const tickRes = await positionManager.evaluatePriceTick({
           userId: this.activeUserId,
           instId,
-          markPx: latestCandle.c,
+          markPx: livePxByPair.get(instId) ?? latestCandle.c,
           config: this.config,
         });
 
@@ -821,13 +845,25 @@ export class BotEngine {
         return { executed: false, message: multiPairCheck.reason || 'Rechazado por RiskManager' };
       }
 
+      const openPosList = positionManager.getOpenPositions();
+      const [candidateInst, ...openInstInfos] = await Promise.all([
+        okxRest.getInstrumentInfo(instId),
+        ...openPosList.map((p) => okxRest.getInstrumentInfo(p.instId)),
+      ]);
+      const ctValByInstId: Record<string, number> = {};
+      for (const info of openInstInfos) {
+        ctValByInstId[info.instId] = info.ctVal;
+      }
+
       // 2. Validate Account & Margin Safety (RiskGuard)
       const guardCheck = riskGuard.validateOrderSafety({
         mode: this.mode,
         config: this.config,
         balance,
-        openPositions: positionManager.getOpenPositions(),
+        openPositions: openPosList,
         instId,
+        ctVal: candidateInst.ctVal,
+        ctValByInstId,
         entryPx: signal.entryPx,
         stopLossPx: signal.stopLossPx,
         sz: signal.sz,
@@ -893,6 +929,10 @@ export class BotEngine {
           this.broadcastSnapshot();
         }
         return { executed: true, message: msg, order: execRes.order };
+      } else if (execRes.alreadyProcessedOnCandle) {
+        const dupMsg = execRes.error || 'Señal ya ejecutada previamente en esta vela.';
+        await this.log('INFO', 'OrderExecutor', dupMsg);
+        return { executed: false, message: dupMsg };
       } else {
         this.lastError = execRes.error || 'Error enviando orden a OKX';
         await this.log('ERROR', 'OKX_API', this.lastError);
@@ -2576,17 +2616,18 @@ export class BotEngine {
       this.activeUserId = userId;
     }
     const openPositions = positionManager.getOpenPositions();
-    const [balance, telegramConfigured, okxAccountConfig] = await Promise.all([
+    const [balance, telegramConfigured, okxAccountConfig, openInstInfos] = await Promise.all([
       preloadedBalance
         ? Promise.resolve(preloadedBalance)
         : okxRest.getAccountBalance(this.activeUserId, this.mode, openPositions),
       telegramNotifier.isConfigured(this.activeUserId),
       okxRest.getAccountConfig(this.activeUserId, this.mode),
+      Promise.all(openPositions.map((p) => okxRest.getInstrumentInfo(p.instId))),
     ]);
-    const totalOpenRiskUsdt = openPositions.reduce(
-      (sum, p) => sum + Math.abs(p.avgPx - p.stopLossPx) * p.sz * getContractValue(p.instId),
-      0
-    );
+    const totalOpenRiskUsdt = openPositions.reduce((sum, p, idx) => {
+      const ctVal = openInstInfos[idx]?.ctVal || getContractValue(p.instId);
+      return sum + Math.abs(p.avgPx - p.stopLossPx) * p.sz * ctVal;
+    }, 0);
     const portfolioRiskPercent =
       balance.totalEqUsdt > 0
         ? Number(((totalOpenRiskUsdt / balance.totalEqUsdt) * 100).toFixed(2))

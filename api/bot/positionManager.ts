@@ -102,7 +102,8 @@ export class PositionManager {
     for (const pos of Array.from(this.positions.values())) {
       if (pos.instId !== instId) continue;
 
-      const ctVal = getContractValue(pos.instId);
+      const instInfo = await okxRest.getInstrumentInfo(pos.instId);
+      const ctVal = instInfo.ctVal > 0 ? instInfo.ctVal : getContractValue(pos.instId);
       const baseSz = pos.sz * ctVal;
       pos.markPx = markPx;
       let slChangedOnThisTick = false;
@@ -262,7 +263,8 @@ export class PositionManager {
       console.warn(`[PositionManager] Cierre en OKX falló o ya estaba cerrada: ${err}`);
     }
 
-    const ctVal = getContractValue(pos.instId);
+    const instInfo = await okxRest.getInstrumentInfo(pos.instId);
+    const ctVal = instInfo.ctVal > 0 ? instInfo.ctVal : getContractValue(pos.instId);
     const baseSz = pos.sz * ctVal;
     
     // Usar el precio de mercado actual si no hay override, para calcular el P&L real

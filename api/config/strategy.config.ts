@@ -275,11 +275,23 @@ export const DEFAULT_INSTRUMENTS: Record<string, InstrumentInfo> = {
   },
 };
 
+const DYNAMIC_CONTRACT_VALUES = new Map<string, number>();
+
+export function registerDynamicContractValue(instId: string, ctVal: number): void {
+  if (instId && Number.isFinite(ctVal) && ctVal > 0) {
+    DYNAMIC_CONTRACT_VALUES.set(instId, ctVal);
+  }
+}
+
 export function getSectorForInstrument(instId: string): Sector {
   return SECTOR_MAP[instId] || 'L1';
 }
 
 export function getContractValue(instId: string): number {
+  const dynamicVal = DYNAMIC_CONTRACT_VALUES.get(instId);
+  if (dynamicVal && dynamicVal > 0) {
+    return dynamicVal;
+  }
   const ctVal = DEFAULT_INSTRUMENTS[instId]?.ctVal;
   return ctVal && ctVal > 0 ? ctVal : 1;
 }

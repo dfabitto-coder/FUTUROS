@@ -13,11 +13,23 @@ export class RiskGuard {
     openPositions: Position[];
     instId?: string;
     ctVal?: number;
+    ctValByInstId?: Record<string, number>;
     entryPx: number;
     stopLossPx: number;
     sz: number;
   }): { allowed: boolean; reason?: string } {
-    const { mode, config, balance, openPositions, instId, ctVal, entryPx, stopLossPx, sz } = params;
+    const {
+      mode,
+      config,
+      balance,
+      openPositions,
+      instId,
+      ctVal,
+      ctValByInstId,
+      entryPx,
+      stopLossPx,
+      sz,
+    } = params;
 
     if (sz <= 0 || entryPx <= 0 || stopLossPx <= 0) {
       return { allowed: false, reason: 'Tamaño o precios de orden inválidos (<= 0).' };
@@ -47,7 +59,7 @@ export class RiskGuard {
 
     // Check aggregate portfolio risk across all open positions + new order (accounting for ctVal)
     const currentOpenRiskUsdt = openPositions.reduce((sum, p) => {
-      const posCtVal = getContractValue(p.instId);
+      const posCtVal = ctValByInstId?.[p.instId] ?? getContractValue(p.instId);
       return sum + Math.abs(p.avgPx - p.stopLossPx) * p.sz * posCtVal;
     }, 0);
     const newOrderRiskUsdt = Math.abs(entryPx - stopLossPx) * sz * contractVal;

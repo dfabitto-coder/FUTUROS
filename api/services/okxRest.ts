@@ -11,6 +11,7 @@ import {
 import {
   DEFAULT_INSTRUMENTS,
   getSectorForInstrument,
+  registerDynamicContractValue,
 } from '../config/strategy.config.js';
 import { roundPriceToTick } from '../strategy/indicators.js';
 import { getOkxTimestamp, signOkxRequest } from '../utils/signature.js';
@@ -99,6 +100,7 @@ export class OkxRestClient {
   private accountConfigCache: Map<string, { config: OkxAccountConfig; ts: number }> = new Map();
   private accountBalanceCache: Map<string, { balance: AccountBalance; ts: number }> = new Map();
   private candlesMemoryCache: Map<string, { candles: Candle[]; ts: number }> = new Map();
+  private instrumentInfoCache: Map<string, { info: InstrumentInfo; ts: number }> = new Map();
   private swapTickersCache: {
     ts: number;
     tickers: Array<{
@@ -715,8 +717,13 @@ export class OkxRestClient {
     return generateDeterministicCandles(instId, bar, totalCandles);
   }
 
-  // 5. GET /api/v5/public/instruments?instType=SWAP&instId=...
+  // 5. GET /api/v5/public/instruments?instType=SWAP&instId=... (cached 1h in memory)
   public async getInstrumentInfo(instId: string): Promise<InstrumentInfo> {
+    const cached = this.instrumentInfoCache.get(instId);
+    if (cached && Date.now() - cached.ts < 60 * 60_000) {
+      return cached.info;
+    }
+
     try {
       const instType = instId.endsWith('-SWAP') ? 'SWAP' : 'SPOT';
       const controller = new AbortController();
@@ -741,7 +748,7 @@ export class OkxRestClient {
         };
         if (json.code === '0' && json.data?.[0]) {
           const item = json.data[0];
-          return {
+          const info: InstrumentInfo = {
             instId: item.instId,
             instType: item.instType,
             lotSz: Number(item.lotSz || 0.01),
@@ -750,10 +757,16 @@ export class OkxRestClient {
             ctVal: Number(item.ctVal || 1),
             sector: getSectorForInstrument(instId),
           };
+          registerDynamicContractValue(item.instId, info.ctVal);
+          this.instrumentInfoCache.set(instId, { info, ts: Date.now() });
+          return info;
         }
       }
     } catch {
       // Fallback to local instrument table
+    }
+    if (cached) {
+      return cached.info;
     }
     return (
       DEFAULT_INSTRUMENTS[instId] || {
@@ -784,7 +797,7 @@ export class OkxRestClient {
    * Queries GET /api/v5/market/tickers?instType=SWAP (cached 5 minutes in memory).
    * Returns -USDT-SWAP pairs sorted descending by 24h USDT volume.
    */
-  public async getSwapTickers24h(): Promise<
+  public async getSwapTickers24h(forceRefresh = false): Promise<
     Array<{
       instId: string;
       lastPx: number;
@@ -792,7 +805,11 @@ export class OkxRestClient {
       change24hPercent: number;
     }>
   > {
-    if (this.swapTickersCache && Date.now() - this.swapTickersCache.ts < 5 * 60_000) {
+    if (
+      !forceRefresh &&
+      this.swapTickersCache &&
+      Date.now() - this.swapTickersCache.ts < 5 * 60_000
+    ) {
       return this.swapTickersCache.tickers;
     }
 
@@ -965,10 +982,15 @@ export class OkxRestClient {
     mode: TradingMode,
     instId: string,
     clOrdId: string
-  ): Promise<{ exists: boolean; ordId?: string; state?: string }> {
+  ): Promise<{ exists: boolean; ordId?: string; state?: string; order?: OrderRecord }> {
     const localExisting = this.confirmedOrderCache.get(clOrdId);
     if (localExisting && localExisting.state === 'filled') {
-      return { exists: true, ordId: localExisting.ordId, state: localExisting.state };
+      return {
+        exists: true,
+        ordId: localExisting.ordId,
+        state: localExisting.state,
+        order: localExisting,
+      };
     }
 
     const details = await this.getOrderDetailsFromExchange({
@@ -977,8 +999,31 @@ export class OkxRestClient {
       instId,
       clOrdId,
     });
-    if (details.found && details.state === 'filled') {
-      return { exists: true, ordId: details.ordId, state: details.state };
+    if (
+      details.found &&
+      (details.state === 'filled' || details.state === 'live' || details.state === 'partially_filled')
+    ) {
+      let reconstructed: OrderRecord | undefined;
+      if (details.state === 'filled' && details.ordId) {
+        reconstructed = {
+          ordId: details.ordId,
+          clOrdId,
+          instId,
+          side: 'buy',
+          posSide: 'long',
+          ordType: 'market',
+          sz: details.accFillSz || 0,
+          px: details.avgPx || 0,
+          state: 'filled',
+          fee: Math.abs(details.fee || 0),
+          pnl: details.pnl,
+          reason: 'Idempotencia OKX',
+          mode,
+          strategyId: 'ema_rsi',
+          createdAt: Date.now(),
+        };
+      }
+      return { exists: true, ordId: details.ordId, state: details.state, order: reconstructed };
     }
     return { exists: false };
   }
@@ -1007,8 +1052,13 @@ export class OkxRestClient {
     clOrdId: string;
     strategyId: string;
     reason: string;
-  }): Promise<{ ok: boolean; order?: OrderRecord; error?: string }> {
-    // 1. Check idempotency first
+  }): Promise<{
+    ok: boolean;
+    order?: OrderRecord;
+    error?: string;
+    alreadyProcessedOnCandle?: boolean;
+  }> {
+    // 1. Check idempotency first (survives Serverless cold starts even when confirmedOrderCache is empty)
     const idemp = await this.checkOrderExistsByClOrdId(
       params.userId,
       params.mode,
@@ -1018,8 +1068,35 @@ export class OkxRestClient {
     if (idemp.exists) {
       const existingOrder = this.confirmedOrderCache.get(params.clOrdId);
       if (existingOrder) {
-        return { ok: true, order: existingOrder };
+        return {
+          ok: false,
+          alreadyProcessedOnCandle: true,
+          order: existingOrder,
+          error: `Señal ya ejecutada previamente en esta vela (clOrdId=${params.clOrdId}).`,
+        };
       }
+      const hydratedOrder: OrderRecord | undefined = idemp.order
+        ? {
+            ...idemp.order,
+            side: params.side,
+            posSide: params.posSide,
+            sz: idemp.order.sz > 0 ? idemp.order.sz : params.sz,
+            px: idemp.order.px > 0 ? idemp.order.px : params.entryPx,
+            stopLossPx: params.stopLossPx,
+            takeProfitPx: params.takeProfitPx,
+            strategyId: params.strategyId,
+            reason: params.reason,
+          }
+        : undefined;
+      if (hydratedOrder) {
+        this.confirmedOrderCache.set(params.clOrdId, hydratedOrder);
+      }
+      return {
+        ok: false,
+        alreadyProcessedOnCandle: true,
+        order: hydratedOrder,
+        error: `Señal ya ejecutada previamente en OKX para esta vela (clOrdId=${params.clOrdId}, estado=${idemp.state || 'filled'}).`,
+      };
     }
 
     // 2. Verify OKX Account Config (GET /api/v5/account/config)
