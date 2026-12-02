@@ -142,6 +142,7 @@ export interface AuditEntry {
 export interface AccountBalance {
   totalEqUsdt: number;
   availEqUsdt: number;
+  usdtEqUsdt?: number;
   frozenUsdt: number;
   unrealizedPnlUsdt: number;
   dailyRealizedPnlUsdt: number;

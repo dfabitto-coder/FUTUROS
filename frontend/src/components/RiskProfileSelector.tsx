@@ -89,10 +89,42 @@ export const RISK_PROFILE_OPTIONS: Array<{
   },
 ];
 
-export function resolveActiveRiskProfile(config: StrategyConfig): RiskProfile {
-  if (config.riskProfile && RISK_PROFILE_OPTIONS.some((o) => o.id === config.riskProfile)) {
+export function doesConfigMatchProfile(
+  config: StrategyConfig,
+  profileId: RiskProfile
+): boolean {
+  const opt = RISK_PROFILE_OPTIONS.find((o) => o.id === profileId);
+  if (!opt) return false;
+  const approxEq = (a: number | undefined, b: number) =>
+    a !== undefined && Math.abs(Number(a) - b) < 1e-6;
+  return (
+    approxEq(config.riskPercent, opt.riskPercent) &&
+    Number(config.maxTotalOpenPositions) === opt.maxPositions &&
+    approxEq(config.stopLossPercent, opt.stopLossPercent) &&
+    approxEq(config.takeProfitPercent, opt.takeProfitPercent) &&
+    approxEq(config.maxDailyLossPercentDemo, opt.dailyLossDemo) &&
+    approxEq(config.maxDailyLossPercentLive, opt.dailyLossLive)
+  );
+}
+
+export function resolveDisplayRiskProfile(config: StrategyConfig): RiskProfile | 'custom' {
+  if (
+    config.riskProfile &&
+    RISK_PROFILE_OPTIONS.some((o) => o.id === config.riskProfile) &&
+    doesConfigMatchProfile(config, config.riskProfile)
+  ) {
     return config.riskProfile;
   }
+  const exactMatch = RISK_PROFILE_OPTIONS.find((o) => doesConfigMatchProfile(config, o.id));
+  if (exactMatch) {
+    return exactMatch.id;
+  }
+  return 'custom';
+}
+
+export function resolveActiveRiskProfile(config: StrategyConfig): RiskProfile {
+  const display = resolveDisplayRiskProfile(config);
+  if (display !== 'custom') return display;
   if (config.riskPercent <= 0.35) return 'muy_conservador';
   if (config.riskPercent <= 0.75) return 'conservador';
   if (config.riskPercent >= 2.5) return 'muy_arriesgado';
@@ -132,8 +164,11 @@ export const RiskProfileSelector: React.FC<Props> = ({
 }) => {
   const [busy, setBusy] = useState(false);
   const isLocked = busy || disabled;
-  const activeProfile = resolveActiveRiskProfile(config);
-  const activeOption = RISK_PROFILE_OPTIONS.find((o) => o.id === activeProfile);
+  const activeProfile = resolveDisplayRiskProfile(config);
+  const isCustom = activeProfile === 'custom';
+  const activeOption = isCustom
+    ? undefined
+    : RISK_PROFILE_OPTIONS.find((o) => o.id === activeProfile);
 
   const handleSelect = async (profile: RiskProfile) => {
     if (isLocked) return;
@@ -152,9 +187,14 @@ export const RiskProfileSelector: React.FC<Props> = ({
   if (compact) {
     return (
       <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full">
-        <span className="text-xs font-medium text-slate-400 whitespace-nowrap">
-          Perfil de Riesgo:
-        </span>
+        <div className="flex items-center gap-2 whitespace-nowrap">
+          <span className="text-xs font-medium text-slate-400">Perfil de Riesgo:</span>
+          {isCustom && (
+            <span className="px-2 py-0.5 text-[10px] font-mono font-bold rounded border border-violet-500/40 bg-violet-950/40 text-violet-300">
+              PERSONALIZADO
+            </span>
+          )}
+        </div>
         <div className="flex flex-wrap gap-1.5 p-1 bg-[#0B0F17] rounded-lg border border-slate-800 w-full sm:w-auto">
           {RISK_PROFILE_OPTIONS.map((opt) => {
             const isSelected = activeProfile === opt.id;
@@ -192,8 +232,12 @@ export const RiskProfileSelector: React.FC<Props> = ({
           </p>
         </div>
         <div className="flex flex-col sm:items-end gap-1">
-          <span className={`text-xs font-mono font-semibold ${activeOption?.badgeColor || 'text-emerald-400'}`}>
-            Activo: {activeOption?.label.toUpperCase()}
+          <span
+            className={`text-xs font-mono font-semibold ${
+              isCustom ? 'text-violet-300' : activeOption?.badgeColor || 'text-emerald-400'
+            }`}
+          >
+            Activo: {isCustom ? 'PERSONALIZADO (MANUAL)' : activeOption?.label.toUpperCase()}
           </span>
           {disabled && (
             <span className="text-[11px] font-mono text-sky-400">

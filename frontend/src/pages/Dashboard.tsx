@@ -303,6 +303,21 @@ export const DashboardPage: React.FC<Props> = ({
           <div className="mt-1 text-xs text-slate-400 font-mono tabular-nums">
             Disponible: {balance.availEqUsdt.toLocaleString('en-US', { minimumFractionDigits: 2 })} USDT
           </div>
+          {balance.frozenUsdt > 0.01 && (
+            <div className="mt-0.5 text-[11px] text-slate-500 font-mono tabular-nums">
+              En margen/órdenes: {balance.frozenUsdt.toLocaleString('en-US', { minimumFractionDigits: 2 })} USDT
+            </div>
+          )}
+          {balance.usdtEqUsdt !== undefined && balance.totalEqUsdt - balance.usdtEqUsdt > 1 && (
+            <div className="mt-0.5 text-[11px] text-slate-500 font-mono tabular-nums">
+              Otros activos (no USDT):{' '}
+              {(balance.totalEqUsdt - balance.usdtEqUsdt).toLocaleString('en-US', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}{' '}
+              USDT
+            </div>
+          )}
         </div>
 
         <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5">

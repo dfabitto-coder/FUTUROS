@@ -266,15 +266,29 @@ export class PositionManager {
     const instInfo = await okxRest.getInstrumentInfo(pos.instId);
     const ctVal = instInfo.ctVal > 0 ? instInfo.ctVal : getContractValue(pos.instId);
     const baseSz = pos.sz * ctVal;
-    
-    // Usar el precio de mercado actual si no hay override, para calcular el P&L real
-    const exitPx = exitPxOverride || pos.markPx || pos.avgPx;
-    
-    const pnlUsdt = Number(
-      (pos.side === 'long'
+
+    const okxClose = await okxRest.getLatestClosedPositionPnl(
+      userId,
+      pos.mode,
+      pos.instId,
+      pos.side,
+      pos.openedAt
+    );
+
+    const exitPx = okxClose.exitPx || exitPxOverride || pos.markPx || pos.avgPx;
+    const grossPnlUsdt =
+      pos.side === 'long'
         ? (exitPx - pos.avgPx) * baseSz
-        : (pos.avgPx - exitPx) * baseSz
-      ).toFixed(2)
+        : (pos.avgPx - exitPx) * baseSz;
+    const roundTripFee =
+      okxClose.fee !== undefined
+        ? Math.abs(okxClose.fee)
+        : Number(((baseSz * pos.avgPx + baseSz * exitPx) * 0.0005).toFixed(4));
+    const pnlUsdt = Number(
+      (okxClose.found && okxClose.pnlUsdt !== undefined
+        ? okxClose.pnlUsdt
+        : grossPnlUsdt - roundTripFee
+      ).toFixed(4)
     );
     const pnlPercent = Number(
       (pos.side === 'long'
@@ -284,7 +298,7 @@ export class PositionManager {
     );
 
     const closeOrder: OrderRecord = {
-      ordId: `CLOSE-${Date.now().toString(36).toUpperCase()}`,
+      ordId: okxClose.ordId || `CLOSE-${Date.now().toString(36).toUpperCase()}`,
       clOrdId: `CL-${pos.clOrdId}`.slice(0, 32),
       instId: pos.instId,
       side: pos.side === 'long' ? 'sell' : 'buy',
@@ -295,11 +309,11 @@ export class PositionManager {
       state: 'filled',
       pnl: pnlUsdt,
       pnlPercent,
-      fee: Number((baseSz * exitPx * 0.0005).toFixed(4)),
+      fee: roundTripFee,
       reason,
       mode: pos.mode,
       strategyId: pos.strategyId,
-      createdAt: Date.now(),
+      createdAt: okxClose.closedAt || Date.now(),
     };
 
     this.positions.delete(posId);

@@ -421,6 +421,7 @@ export class OkxRestClient {
         usdtDetail?.availEq || usdtDetail?.availBal || usdtDetail?.cashBal || rawTotalEq || 0
       );
 
+      const usdtEqUsdt = Number(usdtDetail?.eq || usdtDetail?.cashBal || rawAvailEq || 0);
       const frozenUsdt = Number(usdtDetail?.frozenBal || 0);
       const unrealizedPnlUsdt = Number(usdtDetail?.upl || 0);
       const initialDaily = dailyStats.startingBalanceUsdt || rawTotalEq || 10000;
@@ -428,6 +429,7 @@ export class OkxRestClient {
       const balance: AccountBalance = {
         totalEqUsdt: Number(rawTotalEq.toFixed(2)),
         availEqUsdt: Number(rawAvailEq.toFixed(2)),
+        usdtEqUsdt: Number(usdtEqUsdt.toFixed(2)),
         frozenUsdt: Number(frozenUsdt.toFixed(2)),
         unrealizedPnlUsdt: Number(unrealizedPnlUsdt.toFixed(2)),
         dailyRealizedPnlUsdt: Number(dailyStats.pnlUsdt.toFixed(2)),
@@ -1452,7 +1454,7 @@ export class OkxRestClient {
               : undefined;
           const fee =
             match.fee !== undefined && Number.isFinite(Number(match.fee))
-              ? Number(match.fee)
+              ? Math.abs(Number(match.fee))
               : undefined;
           return {
             found: true,
@@ -1494,13 +1496,17 @@ export class OkxRestClient {
         });
 
         if (ordMatch) {
-          const pnlNum = Number(ordMatch.pnl);
+          const grossPnl = Number(ordMatch.pnl);
+          const closeFee = Math.abs(Number(ordMatch.fee || 0));
+          const netPnl = Number.isFinite(grossPnl)
+            ? Number((grossPnl - closeFee * 2).toFixed(4))
+            : undefined;
           return {
             found: true,
             ordId: ordMatch.ordId,
             exitPx: Number(ordMatch.avgPx || 0) || undefined,
-            pnlUsdt: Number.isFinite(pnlNum) ? Number(pnlNum.toFixed(4)) : undefined,
-            fee: Number(ordMatch.fee || 0),
+            pnlUsdt: netPnl,
+            fee: Number((closeFee * 2).toFixed(4)),
             closedAt: Number(ordMatch.uTime || ordMatch.cTime || Date.now()),
           };
         }
@@ -1523,25 +1529,42 @@ export class OkxRestClient {
       return cached.orders;
     }
 
-    const stored = await upstash.getRecentOrders(200, bypassCache);
+    const [stored, res, posHistRes] = await Promise.all([
+      upstash.getRecentOrders(200, bypassCache),
+      this.requestPrivate<
+        Array<{
+          ordId: string;
+          clOrdId: string;
+          instId: string;
+          side: 'buy' | 'sell';
+          posSide: 'long' | 'short';
+          ordType: 'market' | 'limit';
+          accFillSz: string;
+          avgPx: string;
+          pnl: string;
+          fee: string;
+          state: string;
+          cTime: string;
+          uTime?: string;
+        }>
+      >(userId, mode, 'GET', '/api/v5/trade/orders-history?instType=SWAP&limit=50'),
+      this.requestPrivate<
+        Array<{
+          instId: string;
+          direction?: string;
+          closeAvgPx?: string;
+          realizedPnl?: string;
+          pnl?: string;
+          fee?: string;
+          uTime?: string;
+          cTime?: string;
+        }>
+      >(userId, mode, 'GET', '/api/v5/account/positions-history?instType=SWAP&limit=50'),
+    ]);
+
     const merged: OrderRecord[] = [...stored];
-    const res = await this.requestPrivate<
-      Array<{
-        ordId: string;
-        clOrdId: string;
-        instId: string;
-        side: 'buy' | 'sell';
-        posSide: 'long' | 'short';
-        ordType: 'market' | 'limit';
-        accFillSz: string;
-        avgPx: string;
-        pnl: string;
-        fee: string;
-        state: string;
-        cTime: string;
-        uTime?: string;
-      }>
-    >(userId, mode, 'GET', '/api/v5/trade/orders-history?instType=SWAP&limit=50');
+    const closedPositions =
+      posHistRes.ok && Array.isArray(posHistRes.data) ? posHistRes.data : [];
 
     if (res.ok && Array.isArray(res.data) && res.data.length > 0) {
       const existingOrdIds = new Set(merged.map((o) => o.ordId));
@@ -1554,9 +1577,10 @@ export class OkxRestClient {
         if (item.clOrdId && existingClOrdIds.has(item.clOrdId)) continue;
 
         const cTime = Number(item.uTime || item.cTime || Date.now());
-        const pnlNum = Number(item.pnl || 0);
+        const grossPnlNum = Number(item.pnl || 0);
+        const closeFeeAbs = Math.abs(Number(item.fee || 0));
         const hasDuplicateLocalClose =
-          pnlNum !== 0 &&
+          grossPnlNum !== 0 &&
           merged.some(
             (o) =>
               o.instId === item.instId &&
@@ -1565,6 +1589,34 @@ export class OkxRestClient {
               Math.abs(o.createdAt - cTime) < 20_000
           );
         if (hasDuplicateLocalClose) continue;
+
+        const ordPx = Number(item.avgPx || 0);
+        let netPnl: number | undefined;
+        let totalFee = closeFeeAbs;
+
+        if (Number.isFinite(grossPnlNum) && grossPnlNum !== 0) {
+          const matchedPos = closedPositions.find((p) => {
+            if (p.instId !== item.instId) return false;
+            const posTime = Number(p.uTime || p.cTime || 0);
+            if (Math.abs(posTime - cTime) > 15_000) return false;
+            const posClosePx = Number(p.closeAvgPx || 0);
+            if (posClosePx > 0 && ordPx > 0) {
+              return Math.abs(posClosePx - ordPx) / ordPx < 0.01;
+            }
+            return true;
+          });
+
+          if (matchedPos && matchedPos.realizedPnl !== undefined && matchedPos.realizedPnl !== '') {
+            const rp = Number(matchedPos.realizedPnl);
+            netPnl = Number.isFinite(rp) ? Number(rp.toFixed(4)) : Number((grossPnlNum - closeFeeAbs * 2).toFixed(4));
+            if (matchedPos.fee !== undefined && Number.isFinite(Number(matchedPos.fee))) {
+              totalFee = Math.abs(Number(matchedPos.fee));
+            }
+          } else {
+            netPnl = Number((grossPnlNum - closeFeeAbs * 2).toFixed(4));
+            totalFee = Number((closeFeeAbs * 2).toFixed(4));
+          }
+        }
 
         merged.push({
           ordId: item.ordId,
@@ -1579,13 +1631,13 @@ export class OkxRestClient {
               : 'short',
           ordType: item.ordType || 'market',
           sz: Number(item.accFillSz || 0),
-          px: Number(item.avgPx || 0),
-          pnl: Number.isFinite(pnlNum) && pnlNum !== 0 ? Number(pnlNum.toFixed(4)) : undefined,
-          fee: Number(item.fee || 0),
+          px: ordPx,
+          pnl: netPnl,
+          fee: totalFee,
           state: 'filled',
           reason:
-            Number.isFinite(pnlNum) && pnlNum !== 0
-              ? 'Cierre ejecutado en OKX (TP/SL o manual)'
+            netPnl !== undefined
+              ? 'Cierre ejecutado en OKX'
               : 'Orden ejecutada en OKX',
           mode,
           strategyId: 'ema_rsi',

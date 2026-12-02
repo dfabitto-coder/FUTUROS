@@ -23,6 +23,7 @@ import { botApi, NETWORK_CONNECTION_ERROR_MSG } from '../api/client';
 import {
   RISK_PROFILE_OPTIONS,
   resolveActiveRiskProfile,
+  resolveDisplayRiskProfile,
 } from '../components/RiskProfileSelector';
 
 interface Props {
@@ -753,7 +754,7 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
               <tbody className="divide-y divide-slate-800/70">
                 {(profileComparison?.comparisons ?? []).map((item) => {
                   const isBest = item.profile === profileComparison.bestProfile;
-                  const isCurrentlyLive = resolveActiveRiskProfile(config) === item.profile;
+                  const isCurrentlyLive = resolveDisplayRiskProfile(config) === item.profile;
                   return (
                     <tr
                       key={item.profile}

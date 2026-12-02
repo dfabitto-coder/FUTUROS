@@ -594,8 +594,15 @@ export class BotEngine {
             local.side === 'long'
               ? (exitPx - local.avgPx) * baseSz
               : (local.avgPx - exitPx) * baseSz;
+          const roundTripFee =
+            okxClose.fee !== undefined
+              ? Math.abs(okxClose.fee)
+              : Number(((baseSz * local.avgPx + baseSz * exitPx) * 0.0005).toFixed(4));
           const pnlUsdt = Number(
-            (okxClose.pnlUsdt !== undefined ? okxClose.pnlUsdt : estimatedPnl).toFixed(4)
+            (okxClose.pnlUsdt !== undefined
+              ? okxClose.pnlUsdt
+              : estimatedPnl - roundTripFee
+            ).toFixed(4)
           );
           const pnlPercent = Number(
             (
@@ -606,10 +613,26 @@ export class BotEngine {
                 : 0
             ).toFixed(2)
           );
-          const closeReason =
-            pnlUsdt >= 0
-              ? 'Cierre ejecutado en OKX (TP o manual)'
-              : 'Cierre ejecutado en OKX (SL o manual)';
+
+          const reachedTp =
+            local.takeProfitPx > 0 &&
+            (local.side === 'long'
+              ? exitPx >= local.takeProfitPx * 0.9985
+              : exitPx <= local.takeProfitPx * 1.0015);
+          const reachedSl =
+            local.stopLossPx > 0 &&
+            (local.side === 'long'
+              ? exitPx <= local.stopLossPx * 1.0015
+              : exitPx >= local.stopLossPx * 0.9985);
+          const closeReason = reachedTp
+            ? 'Take-Profit ejecutado en OKX'
+            : reachedSl
+            ? local.trailingActivated
+              ? 'Trailing Stop ejecutado en OKX'
+              : local.breakEvenActivated
+              ? 'Break-Even ejecutado en OKX'
+              : 'Stop-Loss ejecutado en OKX'
+            : 'Cierre manual o externo en OKX';
 
           const closeOrder: OrderRecord = {
             ordId: okxClose.ordId || `CLOSE-${Date.now().toString(36).toUpperCase()}`,
@@ -623,7 +646,7 @@ export class BotEngine {
             state: 'filled',
             pnl: pnlUsdt,
             pnlPercent,
-            fee: okxClose.fee ?? Number((baseSz * exitPx * 0.0005).toFixed(4)),
+            fee: roundTripFee,
             reason: closeReason,
             mode: local.mode,
             strategyId: local.strategyId,

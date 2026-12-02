@@ -10,6 +10,18 @@ interface Props {
   onRefresh: () => Promise<void>;
 }
 
+function formatOrderPrice(px: number): string {
+  if (!Number.isFinite(px)) return '0';
+  if (px >= 1000) return px.toFixed(2);
+  if (px >= 1) return String(Number(px.toFixed(4)));
+  return String(Number(px.toFixed(6)));
+}
+
+function formatOrderSz(sz: number): string {
+  if (!Number.isFinite(sz)) return '0';
+  return String(Number(sz.toFixed(4)));
+}
+
 export const OrdersPage: React.FC<Props> = ({
   orders,
   openPositions,
@@ -184,18 +196,26 @@ export const OrdersPage: React.FC<Props> = ({
                       </span>
                     </td>
                     <td className="py-3 px-3 text-right text-slate-200 whitespace-nowrap">
-                      {ord.sz} @ {ord.px}
+                      <div>{formatOrderSz(ord.sz)}</div>
+                      <div className="text-[11px] text-slate-400">@ {formatOrderPrice(ord.px)}</div>
                     </td>
                     <td className="py-3 px-3 text-right whitespace-nowrap">
                       {ord.pnl !== undefined ? (
-                        <span
-                          className={`font-semibold ${
-                            ord.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                          }`}
-                        >
-                          {ord.pnl >= 0 ? '+' : ''}
-                          {ord.pnl.toFixed(2)} USDT
-                        </span>
+                        <div>
+                          <span
+                            className={`font-semibold ${
+                              ord.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                            }`}
+                          >
+                            {ord.pnl >= 0 ? '+' : ''}
+                            {ord.pnl.toFixed(2)} USDT
+                          </span>
+                          {ord.fee !== undefined && Math.abs(ord.fee) > 0 && (
+                            <div className="text-[10px] text-slate-500">
+                              Comisión: -{Math.abs(ord.fee).toFixed(2)} USDT
+                            </div>
+                          )}
+                        </div>
                       ) : (
                         <span className="text-slate-500">Apertura</span>
                       )}
