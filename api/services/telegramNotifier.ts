@@ -13,7 +13,7 @@ import { upstash } from './upstashClient.js';
 
 export type TelegramEventType = keyof TelegramEventPreferences;
 
-export const TELEGRAM_MESSAGE_PREFIX = '📊 BOT 2';
+export const TELEGRAM_MESSAGE_PREFIX = '📊 FUTUROS';
 
 export class TelegramNotifierService {
   public async isConfigured(userId = 'usr_admin_default'): Promise<boolean> {
@@ -97,7 +97,7 @@ export class TelegramNotifierService {
 
   /**
    * Mandatory Notification: Automatic Strategy Switch by Meta-Controller
-   * Exact required text: "📊 BOT 2 - Estrategia cambiada automáticamente a [Nombre] por régimen [Régimen]"
+   * Exact required text: "📊 FUTUROS - Estrategia cambiada automáticamente a [Nombre] por régimen [Régimen]"
    */
   public async notifyAutonomousStrategySwitch(
     userId: string,
@@ -116,7 +116,7 @@ export class TelegramNotifierService {
 
   /**
    * Mandatory Notification: Risk Profile Change
-   * Exact required text: "📊 BOT 2 - ⚙️ Perfil de riesgo cambiado a [Perfil]"
+   * Exact required text: "📊 FUTUROS - ⚙️ Perfil de riesgo cambiado a [Perfil]"
    */
   public async notifyRiskProfileChange(
     userId: string,

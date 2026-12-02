@@ -16,8 +16,8 @@ export default defineConfig(() => {
         includeAssets: ['icon-512.png'], // ✅ Solo incluimos tu archivo
         manifest: {
           id: '/',
-          name: 'BOT 2',
-          short_name: 'BOT 2',
+          name: 'FUTUROS',
+          short_name: 'FUTUROS',
           description: 'Sistema de trading algorítmico determinista conectado a OKX.',
           theme_color: '#0B0F17',
           background_color: '#0B0F17',

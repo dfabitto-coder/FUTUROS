@@ -194,7 +194,7 @@ export class BotEngine {
         await telegramNotifier.notify(
           this.activeUserId,
           'lifecycle',
-          '📊 BOT 2 - Arranque Autónomo y Reconciliación Completados',
+          '📊 FUTUROS - Arranque Autónomo y Reconciliación Completados',
           `Estado activo: ${this.state} | Modo: ${this.mode.toUpperCase()} | AUTO_START_ON_BOOT: ${
             autoStartOnBoot ? 'ON' : 'OFF'
           } | Posiciones activas: ${positionManager.getOpenPositions().length}`
