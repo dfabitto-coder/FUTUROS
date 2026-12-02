@@ -296,8 +296,8 @@ export class BotEngine {
       `Iniciando tick. Estado: ${this.state}, Watchlist: ${this.watchlist.length} pares`
     );
 
-    // Reconcile open positions with OKX ONLY if there are open positions tracked
-    if (positionManager.getOpenPositions().length > 0) {
+    // Always reconcile open positions with OKX before evaluating signals so cold starts or native TP/SL closes stay 100% synced
+    if (this.state === 'RUNNING' || this.state === 'PAUSED') {
       try {
         await this.reconcilePositionsWithOkx(true);
       } catch {
@@ -543,8 +543,10 @@ export class BotEngine {
 
     const localPositions = positionManager.getOpenPositions();
     const reconciled: Position[] = [];
+    let positionsChanged = false;
+    let recentOrdersForDedup: OrderRecord[] | null = null;
 
-    // 1. Keep ONLY positions that actually exist on OKX (if OKX doesn't have it, it disappears from the app)
+    // 1. Keep ONLY positions that actually exist on OKX; if closed natively on OKX (TP/SL/manual), record P&L, order & alert
     for (const local of localPositions) {
       const match = exchangeData.positions.find(
         (ex) => ex.instId === local.instId && ex.posSide === local.side
@@ -559,11 +561,120 @@ export class BotEngine {
           uplRatio: match.uplRatio,
         });
       } else {
-        await this.log(
-          'WARN',
-          'Reconciliation',
-          `Posición ${local.instId} (${local.side.toUpperCase()}) eliminada de la app porque NO existe abierta en OKX.`
+        positionsChanged = true;
+        if (!recentOrdersForDedup) {
+          recentOrdersForDedup = await upstash.getRecentOrders(40, true);
+        }
+
+        const expectedCloseClOrdId = `CL-${local.clOrdId}`.slice(0, 32);
+        const closeSide: 'buy' | 'sell' = local.side === 'long' ? 'sell' : 'buy';
+        const alreadyRecorded = recentOrdersForDedup.some(
+          (o) =>
+            o.clOrdId === expectedCloseClOrdId ||
+            (o.instId === local.instId &&
+              o.posSide === local.side &&
+              o.side === closeSide &&
+              o.createdAt >= local.openedAt - 5_000 &&
+              (o.ordId.startsWith('CLOSE-') || (o.pnl !== undefined && o.pnl !== 0)))
         );
+
+        if (!alreadyRecorded) {
+          const okxClose = await okxRest.getLatestClosedPositionPnl(
+            this.activeUserId,
+            this.mode,
+            local.instId,
+            local.side,
+            local.openedAt
+          );
+          const instInfo = await okxRest.getInstrumentInfo(local.instId);
+          const ctVal = instInfo.ctVal || getContractValue(local.instId);
+          const exitPx = okxClose.exitPx || local.markPx || local.avgPx;
+          const baseSz = local.sz * ctVal;
+          const estimatedPnl =
+            local.side === 'long'
+              ? (exitPx - local.avgPx) * baseSz
+              : (local.avgPx - exitPx) * baseSz;
+          const pnlUsdt = Number(
+            (okxClose.pnlUsdt !== undefined ? okxClose.pnlUsdt : estimatedPnl).toFixed(4)
+          );
+          const pnlPercent = Number(
+            (
+              local.avgPx > 0
+                ? local.side === 'long'
+                  ? ((exitPx - local.avgPx) / local.avgPx) * 100
+                  : ((local.avgPx - exitPx) / local.avgPx) * 100
+                : 0
+            ).toFixed(2)
+          );
+          const closeReason =
+            pnlUsdt >= 0
+              ? 'Cierre ejecutado en OKX (TP o manual)'
+              : 'Cierre ejecutado en OKX (SL o manual)';
+
+          const closeOrder: OrderRecord = {
+            ordId: okxClose.ordId || `CLOSE-${Date.now().toString(36).toUpperCase()}`,
+            clOrdId: expectedCloseClOrdId,
+            instId: local.instId,
+            side: closeSide,
+            posSide: local.side,
+            ordType: 'market',
+            sz: local.sz,
+            px: exitPx,
+            state: 'filled',
+            pnl: pnlUsdt,
+            pnlPercent,
+            fee: okxClose.fee ?? Number((baseSz * exitPx * 0.0005).toFixed(4)),
+            reason: closeReason,
+            mode: local.mode,
+            strategyId: local.strategyId,
+            createdAt: okxClose.closedAt || Date.now(),
+          };
+
+          await upstash.pushOrder(closeOrder);
+          recentOrdersForDedup.unshift(closeOrder);
+
+          const bal = await okxRest.getAccountBalance(
+            this.activeUserId,
+            this.mode,
+            reconciled,
+            false
+          );
+          await upstash.updateDailyStats(
+            pnlUsdt,
+            pnlUsdt >= 0,
+            pnlPercent < 0 ? Math.abs(pnlPercent) : 0,
+            bal.totalEqUsdt || 10000
+          );
+          okxRest.invalidateBalanceCache();
+
+          if (pnlUsdt < 0) {
+            this.consecutiveLosses += 1;
+          } else {
+            this.consecutiveLosses = 0;
+          }
+
+          await this.log(
+            pnlUsdt >= 0 ? 'SIGNAL' : 'WARN',
+            'Reconciliation',
+            `${closeReason}: ${local.instId} (${local.side.toUpperCase()}) cerrado en OKX @ ${exitPx} | P&L: ${
+              pnlUsdt >= 0 ? '+' : ''
+            }${pnlUsdt} USDT (${pnlPercent}%)`
+          );
+          await telegramNotifier.notify(
+            this.activeUserId,
+            'tradeClose',
+            `Posición Cerrada en OKX (${local.instId})`,
+            `Par: ${local.instId}\nLado: ${local.side.toUpperCase()}\nMotivo: ${closeReason}\nPrecio Salida: ${exitPx}\nP&L Realizado: ${
+              pnlUsdt >= 0 ? '+' : ''
+            }${pnlUsdt} USDT (${pnlPercent >= 0 ? '+' : ''}${pnlPercent}%)`
+          );
+        } else {
+          await this.log(
+            'WARN',
+            'Reconciliation',
+            `Posición ${local.instId} (${local.side.toUpperCase()}) eliminada de la app porque NO existe abierta en OKX.`
+          );
+        }
       }
     }
 
@@ -573,6 +684,7 @@ export class BotEngine {
         (loc) => loc.instId === ex.instId && loc.side === ex.posSide
       );
       if (!existsLocally) {
+        positionsChanged = true;
         const slOffset = ex.avgPx * (this.config.stopLossPercent / 100);
         const tpOffset = ex.avgPx * (this.config.takeProfitPercent / 100);
         const syncedPos: Position = {
@@ -611,7 +723,8 @@ export class BotEngine {
     }
 
     positionManager.setInitialPositions(reconciled);
-    if (!skipPersist) {
+    this.lastReconcileTs = Date.now();
+    if (!skipPersist || positionsChanged) {
       await this.persistState();
     }
   }
@@ -2702,9 +2815,13 @@ export class BotEngine {
       this.config = { ...DEFAULT_STRATEGY_CONFIG, ...savedUser.preferences };
     }
 
-    // ✅ FIX DE RESCATE: Si no hay posiciones en memoria/Upstash, pero el bot debería tenerlas,
-    // forzamos una consulta directa a OKX para "rescatar" la verdad antes de mostrar la UI.
-    if (positionManager.getOpenPositions().length === 0 && (this.state === 'RUNNING' || this.state === 'PAUSED')) {
+    // Reconcile open positions with OKX on explicit refresh, empty local cache, or every 20s during polling
+    if (
+      (fresh ||
+        positionManager.getOpenPositions().length === 0 ||
+        Date.now() - this.lastReconcileTs > 20_000) &&
+      (this.state === 'RUNNING' || this.state === 'PAUSED')
+    ) {
       try {
         await this.reconcilePositionsWithOkx(true);
       } catch (err) {
@@ -2713,13 +2830,14 @@ export class BotEngine {
     }
 
     const openPositions = positionManager.getOpenPositions();
-    const balance = await okxRest.getAccountBalance(this.activeUserId, this.mode, openPositions);
-    const [status, recentLogs, recentOrders, dailyStats] = await Promise.all([
+    const balance = await okxRest.getAccountBalance(this.activeUserId, this.mode, openPositions, fresh);
+    const [status, recentLogs, mergedOrders, dailyStats] = await Promise.all([
       this.getStatusSnapshot(balance, this.activeUserId),
       upstash.getRecentLogs(60),
-      upstash.getRecentOrders(60),
-      upstash.getDailyStats(),
+      okxRest.getOrdersHistory(this.activeUserId, this.mode, fresh),
+      upstash.getDailyStats(undefined, fresh),
     ]);
+    const recentOrders = mergedOrders.slice(0, 100);
     
     return {
       status,

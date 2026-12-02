@@ -1382,8 +1382,8 @@ export class UpstashRedisService {
     await this.lpush('ordenes_recientes', JSON.stringify(order), 500, 86400 * 365 * 10);
   }
 
-  public async getRecentOrders(limit = 200): Promise<OrderRecord[]> {
-    const raw = await this.lrange('ordenes_recientes', 0, limit - 1);
+  public async getRecentOrders(limit = 200, bypassCache = false): Promise<OrderRecord[]> {
+    const raw = await this.lrange('ordenes_recientes', 0, limit - 1, bypassCache);
     const out: OrderRecord[] = [];
     for (const r of raw) {
       try {
@@ -1423,10 +1423,15 @@ export class UpstashRedisService {
   }
 
   public getTodayDateKey(): string {
-    return new Date().toISOString().slice(0, 10);
+    // Colombia Time (UTC-5 year-round) so daily P&L resets at midnight Colombia time, not 7:00 PM
+    const colombiaNow = new Date(Date.now() - 5 * 60 * 60 * 1000);
+    return colombiaNow.toISOString().slice(0, 10);
   }
 
-  public async getDailyStats(dateStr = this.getTodayDateKey()): Promise<{
+  public async getDailyStats(
+    dateStr = this.getTodayDateKey(),
+    bypassCache = false
+  ): Promise<{
     date: string;
     pnlUsdt: number;
     tradesCount: number;
@@ -1435,7 +1440,7 @@ export class UpstashRedisService {
     maxDrawdownPercent: number;
     startingBalanceUsdt: number;
   }> {
-    const hash = await this.hgetall(`estadisticas_diarias:${dateStr}`);
+    const hash = await this.hgetall(`estadisticas_diarias:${dateStr}`, bypassCache);
     return {
       date: dateStr,
       pnlUsdt: Number(hash?.pnlUsdt || 0),
@@ -1443,7 +1448,7 @@ export class UpstashRedisService {
       winsCount: Number(hash?.winsCount || 0),
       lossesCount: Number(hash?.lossesCount || 0),
       maxDrawdownPercent: Number(hash?.maxDrawdownPercent || 0),
-      startingBalanceUsdt: Number(hash?.startingBalanceUsdt || 10000),
+      startingBalanceUsdt: hash?.startingBalanceUsdt ? Number(hash.startingBalanceUsdt) : 0,
     };
   }
 
@@ -1454,12 +1459,18 @@ export class UpstashRedisService {
     startingBalanceUsdt = 10000
   ): Promise<void> {
     const dateStr = this.getTodayDateKey();
-    const current = await this.getDailyStats(dateStr);
+    const current = await this.getDailyStats(dateStr, true);
     const nextPnl = current.pnlUsdt + deltaPnlUsdt;
     const nextTrades = current.tradesCount + 1;
     const nextWins = current.winsCount + (isWin ? 1 : 0);
     const nextLosses = current.lossesCount + (isWin ? 0 : 1);
     const nextDd = Math.max(current.maxDrawdownPercent, currentDrawdownPercent);
+    const resolvedStartBal =
+      current.startingBalanceUsdt > 0
+        ? current.startingBalanceUsdt
+        : startingBalanceUsdt > 0
+        ? startingBalanceUsdt
+        : 10000;
 
     await this.hset(
       `estadisticas_diarias:${dateStr}`,
@@ -1469,7 +1480,8 @@ export class UpstashRedisService {
         winsCount: String(nextWins),
         lossesCount: String(nextLosses),
         maxDrawdownPercent: nextDd.toFixed(2),
-        startingBalanceUsdt: String(current.startingBalanceUsdt || startingBalanceUsdt),
+        startingBalanceUsdt: String(resolvedStartBal),
+        updatedAt: String(Date.now()),
       },
       86400 * 365 * 10
     );

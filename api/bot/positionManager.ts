@@ -310,6 +310,7 @@ export class PositionManager {
     try {
       await upstash.pushOrder(closeOrder);
       await upstash.updateDailyStats(pnlUsdt, pnlUsdt >= 0, pnlPercent < 0 ? Math.abs(pnlPercent) : 0);
+      okxRest.invalidateBalanceCache();
     } catch (err) {
       console.error(`[PositionManager] Error guardando orden en Upstash: ${err}`);
       // Aunque falle el guardado, no impedimos que el bot siga funcionando

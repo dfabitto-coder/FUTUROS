@@ -99,6 +99,7 @@ export class OkxRestClient {
   private confirmedOrderCache: Map<string, OrderRecord> = new Map();
   private accountConfigCache: Map<string, { config: OkxAccountConfig; ts: number }> = new Map();
   private accountBalanceCache: Map<string, { balance: AccountBalance; ts: number }> = new Map();
+  private ordersHistoryCache: Map<string, { orders: OrderRecord[]; ts: number }> = new Map();
   private candlesMemoryCache: Map<string, { candles: Candle[]; ts: number }> = new Map();
   private instrumentInfoCache: Map<string, { info: InstrumentInfo; ts: number }> = new Map();
   private swapTickersCache: {
@@ -113,6 +114,7 @@ export class OkxRestClient {
 
   public invalidateBalanceCache(): void {
     this.accountBalanceCache.clear();
+    this.ordersHistoryCache.clear();
   }
 
   public invalidateCandleCache(instId?: string): void {
@@ -379,11 +381,20 @@ export class OkxRestClient {
   ): Promise<AccountBalance> {
     const cacheKey = `${userId}:${mode}`;
     const cached = this.accountBalanceCache.get(cacheKey);
-    if (!forceRefresh && cached && Date.now() - cached.ts < 60_000) {
-      return cached.balance;
-    }
+    const dailyStats = await upstash.getDailyStats(undefined, forceRefresh);
 
-    const dailyStats = await upstash.getDailyStats();
+    if (!forceRefresh && cached && Date.now() - cached.ts < 60_000) {
+      const initialDaily =
+        dailyStats.startingBalanceUsdt || cached.balance.totalEqUsdt || 10000;
+      return {
+        ...cached.balance,
+        dailyRealizedPnlUsdt: Number(dailyStats.pnlUsdt.toFixed(2)),
+        dailyRealizedPnlPercent: Number(
+          (initialDaily > 0 ? (dailyStats.pnlUsdt / initialDaily) * 100 : 0).toFixed(2)
+        ),
+        initialDailyBalanceUsdt: initialDaily,
+      };
+    }
     const res = await this.requestPrivate<
       Array<{
         totalEq: string;
@@ -1381,9 +1392,139 @@ export class OkxRestClient {
     return { ok: false };
   }
 
+  /**
+   * Fetches the latest closed position P&L and fill price from OKX when a position
+   * disappears from `/api/v5/account/positions` (e.g., closed natively by OKX TP/SL).
+   */
+  public async getLatestClosedPositionPnl(
+    userId: string,
+    mode: TradingMode,
+    instId: string,
+    posSide: 'long' | 'short',
+    openedAtMs: number
+  ): Promise<{
+    found: boolean;
+    ordId?: string;
+    exitPx?: number;
+    pnlUsdt?: number;
+    fee?: number;
+    closedAt?: number;
+  }> {
+    try {
+      const posHist = await this.requestPrivate<
+        Array<{
+          posId?: string;
+          instId: string;
+          direction?: string;
+          closeAvgPx?: string;
+          realizedPnl?: string;
+          pnl?: string;
+          fee?: string;
+          uTime?: string;
+          cTime?: string;
+        }>
+      >(
+        userId,
+        mode,
+        'GET',
+        `/api/v5/account/positions-history?instType=SWAP&instId=${encodeURIComponent(
+          instId
+        )}&limit=5`
+      );
+
+      if (posHist.ok && Array.isArray(posHist.data) && posHist.data.length > 0) {
+        const match = posHist.data.find((p) => {
+          const dirMatch =
+            !p.direction || p.direction === 'net' || p.direction === posSide;
+          const uTime = Number(p.uTime || p.cTime || 0);
+          return dirMatch && uTime >= openedAtMs - 120_000;
+        });
+
+        if (match) {
+          const pnlRaw = match.realizedPnl ?? match.pnl;
+          const pnlUsdt =
+            pnlRaw !== undefined && pnlRaw !== '' && Number.isFinite(Number(pnlRaw))
+              ? Number(Number(pnlRaw).toFixed(4))
+              : undefined;
+          const exitPx =
+            match.closeAvgPx && Number(match.closeAvgPx) > 0
+              ? Number(match.closeAvgPx)
+              : undefined;
+          const fee =
+            match.fee !== undefined && Number.isFinite(Number(match.fee))
+              ? Number(match.fee)
+              : undefined;
+          return {
+            found: true,
+            exitPx,
+            pnlUsdt,
+            fee,
+            closedAt: Number(match.uTime || match.cTime || Date.now()),
+          };
+        }
+      }
+
+      const closeSide = posSide === 'long' ? 'sell' : 'buy';
+      const ordHist = await this.requestPrivate<
+        Array<{
+          ordId: string;
+          instId: string;
+          side: 'buy' | 'sell';
+          posSide?: string;
+          avgPx: string;
+          accFillSz: string;
+          pnl: string;
+          fee: string;
+          state: string;
+          cTime: string;
+          uTime?: string;
+        }>
+      >(
+        userId,
+        mode,
+        'GET',
+        `/api/v5/trade/orders-history?instType=SWAP&instId=${encodeURIComponent(instId)}&limit=10`
+      );
+
+      if (ordHist.ok && Array.isArray(ordHist.data) && ordHist.data.length > 0) {
+        const ordMatch = ordHist.data.find((o) => {
+          const filled = o.state === 'filled' || Number(o.accFillSz || 0) > 0;
+          const cTime = Number(o.uTime || o.cTime || 0);
+          return filled && o.side === closeSide && cTime >= openedAtMs - 60_000;
+        });
+
+        if (ordMatch) {
+          const pnlNum = Number(ordMatch.pnl);
+          return {
+            found: true,
+            ordId: ordMatch.ordId,
+            exitPx: Number(ordMatch.avgPx || 0) || undefined,
+            pnlUsdt: Number.isFinite(pnlNum) ? Number(pnlNum.toFixed(4)) : undefined,
+            fee: Number(ordMatch.fee || 0),
+            closedAt: Number(ordMatch.uTime || ordMatch.cTime || Date.now()),
+          };
+        }
+      }
+    } catch {
+      // Fallback calculation handled by caller
+    }
+    return { found: false };
+  }
+
   // 9. GET /api/v5/trade/orders-history
-  public async getOrdersHistory(userId: string, mode: TradingMode): Promise<OrderRecord[]> {
-    const stored = await upstash.getRecentOrders(200);
+  public async getOrdersHistory(
+    userId: string,
+    mode: TradingMode,
+    bypassCache = false
+  ): Promise<OrderRecord[]> {
+    const cacheKey = `${userId}:${mode}`;
+    const cached = this.ordersHistoryCache.get(cacheKey);
+    if (!bypassCache && cached && Date.now() - cached.ts < 10_000) {
+      return cached.orders;
+    }
+
+    const stored = await upstash.getRecentOrders(200, bypassCache);
+    const merged: OrderRecord[] = [...stored];
     const res = await this.requestPrivate<
       Array<{
         ordId: string;
@@ -1398,39 +1539,64 @@ export class OkxRestClient {
         fee: string;
         state: string;
         cTime: string;
+        uTime?: string;
       }>
     >(userId, mode, 'GET', '/api/v5/trade/orders-history?instType=SWAP&limit=50');
 
     if (res.ok && Array.isArray(res.data) && res.data.length > 0) {
-      const existingIds = new Set(stored.map((o) => o.ordId));
+      const existingOrdIds = new Set(merged.map((o) => o.ordId));
+      const existingClOrdIds = new Set(merged.map((o) => o.clOrdId).filter(Boolean));
+
       for (const item of res.data) {
-        if (!existingIds.has(item.ordId)) {
-          stored.push({
-            ordId: item.ordId,
-            clOrdId: item.clOrdId || item.ordId,
-            instId: item.instId,
-            side: item.side,
-            posSide:
-              item.posSide === 'short' || item.posSide === 'long'
-                ? item.posSide
-                : item.side === 'buy'
-                ? 'long'
-                : 'short',
-            ordType: item.ordType || 'market',
-            sz: Number(item.accFillSz || 0),
-            px: Number(item.avgPx || 0),
-            pnl: Number(item.pnl || 0),
-            fee: Number(item.fee || 0),
-            state: 'filled',
-            reason: 'Sincronizado desde OKX API',
-            mode,
-            strategyId: 'ema_rsi',
-            createdAt: Number(item.cTime || Date.now()),
-          });
-        }
+        const isFilled = item.state === 'filled' || Number(item.accFillSz || 0) > 0;
+        if (!isFilled) continue;
+        if (existingOrdIds.has(item.ordId)) continue;
+        if (item.clOrdId && existingClOrdIds.has(item.clOrdId)) continue;
+
+        const cTime = Number(item.uTime || item.cTime || Date.now());
+        const pnlNum = Number(item.pnl || 0);
+        const hasDuplicateLocalClose =
+          pnlNum !== 0 &&
+          merged.some(
+            (o) =>
+              o.instId === item.instId &&
+              o.side === item.side &&
+              o.ordId.startsWith('CLOSE-') &&
+              Math.abs(o.createdAt - cTime) < 20_000
+          );
+        if (hasDuplicateLocalClose) continue;
+
+        merged.push({
+          ordId: item.ordId,
+          clOrdId: item.clOrdId || item.ordId,
+          instId: item.instId,
+          side: item.side,
+          posSide:
+            item.posSide === 'short' || item.posSide === 'long'
+              ? item.posSide
+              : item.side === 'buy'
+              ? 'long'
+              : 'short',
+          ordType: item.ordType || 'market',
+          sz: Number(item.accFillSz || 0),
+          px: Number(item.avgPx || 0),
+          pnl: Number.isFinite(pnlNum) && pnlNum !== 0 ? Number(pnlNum.toFixed(4)) : undefined,
+          fee: Number(item.fee || 0),
+          state: 'filled',
+          reason:
+            Number.isFinite(pnlNum) && pnlNum !== 0
+              ? 'Cierre ejecutado en OKX (TP/SL o manual)'
+              : 'Orden ejecutada en OKX',
+          mode,
+          strategyId: 'ema_rsi',
+          createdAt: cTime,
+        });
       }
     }
-    return stored.sort((a, b) => b.createdAt - a.createdAt);
+
+    const sorted = merged.sort((a, b) => b.createdAt - a.createdAt);
+    this.ordersHistoryCache.set(cacheKey, { orders: sorted, ts: Date.now() });
+    return sorted;
   }
 }
 
