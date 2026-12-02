@@ -1647,7 +1647,7 @@ export class BotEngine {
       await this.autoAdjustRiskProfile(true);
     }
 
-    this.broadcastSnapshot();
+    this.broadcastSnapshot(true);
 
     return {
       ok: true,
@@ -1689,7 +1689,7 @@ export class BotEngine {
     );
     await this.log('INFO', 'RiskProfile', msg);
     const tgRes = await telegramNotifier.notifyRiskProfileChange(userId, profileDef.label);
-    this.broadcastSnapshot();
+    this.broadcastSnapshot(true);
 
     return {
       ok: true,
@@ -2873,9 +2873,9 @@ export class BotEngine {
     };
   }
   
-  public broadcastSnapshot(): void {
+  public broadcastSnapshot(fresh = false): void {
     if (!this.io) return;
-    void this.getFullSnapshot().then((snapshot) => {
+    void this.getFullSnapshot(undefined, undefined, fresh).then((snapshot) => {
       this.io?.emit('bot:snapshot', snapshot);
     });
   }

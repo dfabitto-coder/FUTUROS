@@ -151,7 +151,7 @@ export default function App() {
       });
   }, []);
 
-  const { snapshot, socketConnected, refreshSnapshot } = useBotRealtime(Boolean(user));
+  const { snapshot, socketConnected, refreshSnapshot, patchConfig } = useBotRealtime(Boolean(user));
 
   const handleLogout = async () => {
     try {
@@ -594,6 +594,7 @@ export default function App() {
             <DashboardPage
               snapshot={snapshot}
               onRefresh={refreshSnapshot}
+              onConfigApplied={patchConfig}
               onOpenPanicModal={() => setPanicModalOpen(true)}
             />
           )}
@@ -610,6 +611,7 @@ export default function App() {
             <SettingsPage
               snapshot={snapshot}
               onRefresh={refreshSnapshot}
+              onConfigApplied={patchConfig}
               onRequestLiveSwitch={() => void handleModeSwitch('live')}
             />
           )}

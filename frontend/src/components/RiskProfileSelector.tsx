@@ -150,6 +150,7 @@ function getProfileIcon(id: RiskProfile) {
 interface Props {
   config: StrategyConfig;
   onRefresh: () => Promise<void>;
+  onConfigApplied?: (config: StrategyConfig) => void;
   onFeedback?: (msg: string) => void;
   compact?: boolean;
   disabled?: boolean;
@@ -158,11 +159,14 @@ interface Props {
 export const RiskProfileSelector: React.FC<Props> = ({
   config,
   onRefresh,
+  onConfigApplied,
   onFeedback,
   compact = false,
   disabled = false,
 }) => {
   const [busy, setBusy] = useState(false);
+  const [pendingProfile, setPendingProfile] = useState<RiskProfile | null>(null);
+  const [localStatus, setLocalStatus] = useState<{ text: string; isError: boolean } | null>(null);
   const isLocked = busy || disabled;
   const activeProfile = resolveDisplayRiskProfile(config);
   const isCustom = activeProfile === 'custom';
@@ -173,48 +177,70 @@ export const RiskProfileSelector: React.FC<Props> = ({
   const handleSelect = async (profile: RiskProfile) => {
     if (isLocked) return;
     setBusy(true);
+    setPendingProfile(profile);
+    setLocalStatus(null);
     try {
       const res = await botApi.setRiskProfile(profile);
+      onConfigApplied?.(res.config);
+      setLocalStatus({ text: res.message, isError: false });
       onFeedback?.(res.message);
-      await onRefresh();
+      void onRefresh();
     } catch (err) {
-      onFeedback?.(`Error: ${(err as Error).message}`);
+      const errMsg = `Error: ${(err as Error).message}`;
+      setLocalStatus({ text: errMsg, isError: true });
+      onFeedback?.(errMsg);
     } finally {
       setBusy(false);
+      setPendingProfile(null);
     }
   };
 
   if (compact) {
     return (
-      <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full">
-        <div className="flex items-center gap-2 whitespace-nowrap">
-          <span className="text-xs font-medium text-slate-400">Perfil de Riesgo:</span>
-          {isCustom && (
-            <span className="px-2 py-0.5 text-[10px] font-mono font-bold rounded border border-violet-500/40 bg-violet-950/40 text-violet-300">
-              PERSONALIZADO
-            </span>
-          )}
+      <div className="flex flex-col gap-2 w-full">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full">
+          <div className="flex items-center gap-2 whitespace-nowrap">
+            <span className="text-xs font-medium text-slate-400">Perfil de Riesgo:</span>
+            {isCustom && (
+              <span className="px-2 py-0.5 text-[10px] font-mono font-bold rounded border border-violet-500/40 bg-violet-950/40 text-violet-300">
+                PERSONALIZADO
+              </span>
+            )}
+            {disabled && (
+              <span className="px-2 py-0.5 text-[10px] font-mono rounded border border-sky-500/40 bg-sky-950/40 text-sky-300">
+                Auto-Ajuste 4H activo
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1.5 p-1 bg-[#0B0F17] rounded-lg border border-slate-800 w-full sm:w-auto">
+            {RISK_PROFILE_OPTIONS.map((opt) => {
+              const isSelected = activeProfile === opt.id;
+              const isPending = pendingProfile === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={isLocked}
+                  onClick={() => void handleSelect(opt.id)}
+                  className={`px-2.5 py-1.5 text-xs font-mono font-bold rounded border transition-colors whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed ${
+                    isSelected
+                      ? opt.activeClass
+                      : isPending
+                      ? 'border-emerald-500/60 bg-emerald-950/30 text-emerald-300'
+                      : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                  }`}
+                >
+                  {isPending ? 'Aplicando...' : opt.buttonText}
+                </button>
+              );
+            })}
+          </div>
         </div>
-        <div className="flex flex-wrap gap-1.5 p-1 bg-[#0B0F17] rounded-lg border border-slate-800 w-full sm:w-auto">
-          {RISK_PROFILE_OPTIONS.map((opt) => {
-            const isSelected = activeProfile === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                disabled={isLocked}
-                onClick={() => void handleSelect(opt.id)}
-                className={`px-2.5 py-1.5 text-xs font-mono font-bold rounded border transition-colors whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed ${
-                  isSelected
-                    ? opt.activeClass
-                    : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-                }`}
-              >
-                {opt.buttonText}
-              </button>
-            );
-          })}
-        </div>
+        {disabled && (
+          <div className="text-[11px] font-mono text-sky-400">
+            Bloqueado por Modo Auto-Ajuste 4H. Desactívalo en Ajustes &rarr; Operación para elegir manualmente.
+          </div>
+        )}
       </div>
     );
   }
@@ -241,7 +267,7 @@ export const RiskProfileSelector: React.FC<Props> = ({
           </span>
           {disabled && (
             <span className="text-[11px] font-mono text-sky-400">
-              Controlado por Auto-Ajuste 4H
+              Controlado por Auto-Ajuste 4H (desactívalo arriba para elegir manualmente)
             </span>
           )}
         </div>
@@ -251,6 +277,7 @@ export const RiskProfileSelector: React.FC<Props> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
         {RISK_PROFILE_OPTIONS.map((opt) => {
           const isSelected = activeProfile === opt.id;
+          const isPending = pendingProfile === opt.id;
           const Icon = getProfileIcon(opt.id);
           return (
             <button
@@ -261,6 +288,8 @@ export const RiskProfileSelector: React.FC<Props> = ({
               className={`text-left rounded-lg border p-3.5 transition-all flex flex-col justify-between gap-3 disabled:opacity-70 disabled:cursor-not-allowed ${
                 isSelected
                   ? opt.selectedCardClass
+                  : isPending
+                  ? 'border-emerald-500/60 bg-emerald-950/20'
                   : 'border-slate-800 bg-[#0B0F17] hover:border-slate-700'
               }`}
             >
@@ -272,7 +301,7 @@ export const RiskProfileSelector: React.FC<Props> = ({
                       : 'bg-slate-800 text-slate-300'
                   }`}
                 >
-                  {opt.label}
+                  {isPending ? 'Aplicando...' : opt.label}
                 </span>
                 <Icon className={`h-4 w-4 shrink-0 ${opt.badgeColor}`} />
               </div>
@@ -295,6 +324,18 @@ export const RiskProfileSelector: React.FC<Props> = ({
           );
         })}
       </div>
+
+      {localStatus && (
+        <div
+          className={`rounded border px-3 py-2 text-xs font-mono ${
+            localStatus.isError
+              ? 'border-red-500/50 bg-red-950/30 text-red-300'
+              : 'border-emerald-500/40 bg-emerald-950/20 text-emerald-300'
+          }`}
+        >
+          {localStatus.text}
+        </div>
+      )}
     </div>
   );
 };

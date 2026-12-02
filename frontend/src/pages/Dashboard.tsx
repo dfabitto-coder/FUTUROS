@@ -10,19 +10,21 @@ import {
   Send,
   XCircle,
 } from 'lucide-react';
-import { FullBotSnapshot, MarginMode } from '../types/index';
+import { FullBotSnapshot, MarginMode, StrategyConfig } from '../types/index';
 import { botApi } from '../api/client';
 import { RiskProfileSelector } from '../components/RiskProfileSelector';
 
 interface Props {
   snapshot: FullBotSnapshot;
   onRefresh: () => Promise<void>;
+  onConfigApplied?: (config: StrategyConfig) => void;
   onOpenPanicModal: () => void;
 }
 
 export const DashboardPage: React.FC<Props> = ({
   snapshot,
   onRefresh,
+  onConfigApplied,
   onOpenPanicModal,
 }) => {
   const { status, balance, openPositions, config } = snapshot;
@@ -73,11 +75,13 @@ export const DashboardPage: React.FC<Props> = ({
 
   const handleChangeTdMode = async (nextTdMode: MarginMode) => {
     if (nextTdMode === currentTdMode) return;
-    await runAction(() =>
-      botApi.updateConfig({
+    await runAction(async () => {
+      const res = await botApi.updateConfig({
         tdMode: nextTdMode,
-      })
-    );
+      });
+      onConfigApplied?.(res.config);
+      return res;
+    });
   };
 
   return (
@@ -271,8 +275,9 @@ export const DashboardPage: React.FC<Props> = ({
           <RiskProfileSelector
             config={config}
             onRefresh={onRefresh}
+            onConfigApplied={onConfigApplied}
             onFeedback={(msg) => {
-              setIsErrorMsg(false);
+              setIsErrorMsg(msg.startsWith('Error'));
               setActionMsg(msg);
             }}
             compact

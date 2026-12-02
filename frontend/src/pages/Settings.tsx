@@ -30,6 +30,7 @@ import { NotificationsPage } from './Notifications';
 interface Props {
   snapshot: FullBotSnapshot;
   onRefresh: () => Promise<void>;
+  onConfigApplied?: (config: StrategyConfig) => void;
   onRequestLiveSwitch: () => void;
 }
 
@@ -100,7 +101,12 @@ const Section: React.FC<{
   </div>
 );
 
-export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLiveSwitch }) => {
+export const SettingsPage: React.FC<Props> = ({
+  snapshot,
+  onRefresh,
+  onConfigApplied,
+  onRequestLiveSwitch,
+}) => {
   const { status, config } = snapshot;
 
   // ---- Estado de UI (tabs + acordeones) ----
@@ -306,6 +312,7 @@ export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLi
     try {
       const res = await botApi.updateConfig(riskForm);
       setRiskForm(res.config); // ✅ FIX CRÍTICO: Evita que la caché muestre valores viejos
+      onConfigApplied?.(res.config);
       setFeedback(res.message);
       await onRefresh();
     } catch (err) {
@@ -370,6 +377,7 @@ export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLi
         minEmaDistancePercent: minEmaDist,
       });
       setRiskForm(res.config);
+      onConfigApplied?.(res.config);
       setIsErrorFeedback(false);
       setFeedback('Parámetros avanzados de estrategia actualizados en Upstash Redis.');
       await onRefresh();
@@ -446,6 +454,8 @@ export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLi
     setFeedback(null);
     try {
       const res = await botApi.setRiskProfile(profileSuggestion.recommendedProfile);
+      setRiskForm(res.config);
+      onConfigApplied?.(res.config);
       setFeedback(res.message);
       await onRefresh();
     } catch (err) {
@@ -466,6 +476,7 @@ export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLi
     try {
       const res = await botApi.updateConfig({ autoAdjustRiskProfile: nextVal });
       setRiskForm(res.config);
+      onConfigApplied?.(res.config);
       setFeedback(
         nextVal
           ? '🤖 Modo Auto-Ajuste de Riesgo ACTIVADO: el bot evaluará el mercado en 4H automáticamente cada 24h o ante cambios bruscos.'
@@ -568,7 +579,11 @@ export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLi
             <RiskProfileSelector
               config={config}
               onRefresh={onRefresh}
-              onFeedback={(msg) => setFeedback(msg)}
+              onConfigApplied={onConfigApplied}
+              onFeedback={(msg) => {
+                setIsErrorFeedback(msg.startsWith('Error'));
+                setFeedback(msg);
+              }}
               disabled={Boolean(riskForm.autoAdjustRiskProfile)}
             />
 
@@ -798,6 +813,8 @@ export const SettingsPage: React.FC<Props> = ({ snapshot, onRefresh, onRequestLi
                   const nextConfig = { ...riskForm, autonomousMode: nextVal, requireManualResumeAfterCooldown: !nextVal };
                   setRiskForm(nextConfig);
                   const res = await botApi.updateConfig({ autonomousMode: nextVal, requireManualResumeAfterCooldown: !nextVal });
+                  setRiskForm(res.config);
+                  onConfigApplied?.(res.config);
                   setFeedback(nextVal ? 'Modo Autónomo (Auto-Resume) ACTIVADO.' : res.message);
                   await onRefresh();
                 }}

@@ -58,16 +58,23 @@ export class TelegramNotifierService {
 
       const sendWithToken = async (tk: string, cid: string) => {
         const url = `https://api.telegram.org/bot${tk}/sendMessage`;
-        return fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chat_id: cid,
-            text,
-            parse_mode: 'HTML',
-            disable_web_page_preview: true,
-          }),
-        });
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 4000);
+        try {
+          return await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: cid,
+              text,
+              parse_mode: 'HTML',
+              disable_web_page_preview: true,
+            }),
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timeoutId);
+        }
       };
 
       let res = await sendWithToken(token, chatId);
