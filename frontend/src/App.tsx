@@ -194,7 +194,7 @@ export default function App() {
     );
   }
 
-  const { status, openPositions, recentLogs, recentOrders, dailyStats } = snapshot;
+  const { status, openPositions, recentLogs, recentOrders, dailyStats, cumulativeStats } = snapshot;
   const activeNavLabel = ALL_NAV_LABELS[activeTab] || 'Inicio';
   const isAdvancedActive = ADVANCED_NAV_ITEMS.some((item) => item.id === activeTab);
 
@@ -604,6 +604,7 @@ export default function App() {
               logs={recentLogs}
               openPositions={openPositions}
               dailyStats={dailyStats}
+              cumulativeStats={cumulativeStats}
               onRefresh={refreshSnapshot}
             />
           )}

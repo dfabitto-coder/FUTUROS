@@ -228,6 +228,15 @@ export interface AccountBalance {
   updatedAt: number;
 }
 
+export interface CumulativeStats {
+  mode: TradingMode;
+  pnlUsdt: number;
+  tradesCount: number;
+  winsCount: number;
+  lossesCount: number;
+  updatedAt: number;
+}
+
 export interface BacktestMetrics {
   profitFactor: number;
   maxDrawdownPercent: number;

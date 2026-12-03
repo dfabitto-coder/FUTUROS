@@ -324,6 +324,12 @@ export class PositionManager {
     try {
       await upstash.pushOrder(closeOrder);
       await upstash.updateDailyStats(pnlUsdt, pnlUsdt >= 0, pnlPercent < 0 ? Math.abs(pnlPercent) : 0);
+      await upstash.updateCumulativeStats(pos.mode, pnlUsdt, pnlUsdt >= 0, {
+        ordId: closeOrder.ordId,
+        instId: closeOrder.instId,
+        side: closeOrder.side,
+        createdAt: closeOrder.createdAt,
+      });
       okxRest.invalidateBalanceCache();
     } catch (err) {
       console.error(`[PositionManager] Error guardando orden en Upstash: ${err}`);

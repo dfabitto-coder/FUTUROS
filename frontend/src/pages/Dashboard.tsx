@@ -342,6 +342,25 @@ export const DashboardPage: React.FC<Props> = ({
               {balance.unrealizedPnlUsdt.toFixed(2)} USDT
             </span>
           </div>
+          {snapshot.cumulativeStats && (
+            <div className="mt-0.5 text-xs text-slate-400 font-mono tabular-nums">
+              Acumulado ({status.mode.toUpperCase()}):{' '}
+              <span
+                className={
+                  snapshot.cumulativeStats.pnlUsdt >= 0 ? 'text-emerald-400' : 'text-red-400'
+                }
+              >
+                {snapshot.cumulativeStats.pnlUsdt >= 0 ? '+' : ''}
+                {snapshot.cumulativeStats.pnlUsdt.toFixed(2)} USDT
+              </span>
+              {snapshot.cumulativeStats.tradesCount > 0 && (
+                <span className="text-slate-500">
+                  {' '}
+                  · {snapshot.cumulativeStats.tradesCount} ops
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5">

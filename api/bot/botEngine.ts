@@ -668,6 +668,12 @@ export class BotEngine {
             pnlPercent < 0 ? Math.abs(pnlPercent) : 0,
             bal.totalEqUsdt || 10000
           );
+          await upstash.updateCumulativeStats(local.mode, pnlUsdt, pnlUsdt >= 0, {
+            ordId: closeOrder.ordId,
+            instId: closeOrder.instId,
+            side: closeOrder.side,
+            createdAt: closeOrder.createdAt,
+          });
           okxRest.invalidateBalanceCache();
 
           if (pnlUsdt < 0) {
@@ -2860,6 +2866,7 @@ export class BotEngine {
       okxRest.getOrdersHistory(this.activeUserId, this.mode, fresh),
       upstash.getDailyStats(undefined, fresh),
     ]);
+    const cumulativeStats = await upstash.syncCumulativeStats(this.mode, mergedOrders, fresh);
     const recentOrders = mergedOrders.slice(0, 100);
     
     return {
@@ -2868,6 +2875,7 @@ export class BotEngine {
       openPositions,
       config: this.config,
       dailyStats,
+      cumulativeStats,
       recentLogs,
       recentOrders,
     };

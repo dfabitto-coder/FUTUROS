@@ -188,12 +188,22 @@ export interface DailyStats {
   startingBalanceUsdt: number;
 }
 
+export interface CumulativeStats {
+  mode: TradingMode;
+  pnlUsdt: number;
+  tradesCount: number;
+  winsCount: number;
+  lossesCount: number;
+  updatedAt: number;
+}
+
 export interface FullBotSnapshot {
   status: BotStatusSnapshot;
   balance: AccountBalance;
   openPositions: Position[];
   config: StrategyConfig;
   dailyStats: DailyStats;
+  cumulativeStats?: CumulativeStats;
   recentLogs: LogEntry[];
   recentOrders: OrderRecord[];
 }

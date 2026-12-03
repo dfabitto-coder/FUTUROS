@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import { XCircle } from 'lucide-react';
-import { DailyStats, OrderRecord, Position } from '../types/index';
+import { CumulativeStats, DailyStats, OrderRecord, Position } from '../types/index';
 import { botApi } from '../api/client';
 
 interface Props {
   orders: OrderRecord[];
   openPositions: Position[];
   dailyStats: DailyStats;
+  cumulativeStats?: CumulativeStats;
   onRefresh: () => Promise<void>;
 }
 
@@ -26,6 +27,7 @@ export const OrdersPage: React.FC<Props> = ({
   orders,
   openPositions,
   dailyStats,
+  cumulativeStats,
   onRefresh,
 }) => {
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -65,12 +67,27 @@ export const OrdersPage: React.FC<Props> = ({
             {dailyStats.pnlUsdt >= 0 ? '+' : ''}
             {dailyStats.pnlUsdt.toFixed(2)} USDT
           </div>
+          {cumulativeStats && (
+            <div className="mt-1 text-xs font-mono tabular-nums text-slate-400">
+              Acumulado ({cumulativeStats.mode.toUpperCase()}):{' '}
+              <span className={cumulativeStats.pnlUsdt >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                {cumulativeStats.pnlUsdt >= 0 ? '+' : ''}
+                {cumulativeStats.pnlUsdt.toFixed(2)} USDT
+              </span>
+            </div>
+          )}
         </div>
         <div className="rounded-lg border border-slate-800 bg-[#111827] p-4">
           <div className="text-xs text-slate-400">Operaciones Cerradas Hoy</div>
           <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-100">
             {dailyStats.tradesCount} ({dailyStats.winsCount}W / {dailyStats.lossesCount}L)
           </div>
+          {cumulativeStats && (
+            <div className="mt-1 text-xs font-mono tabular-nums text-slate-400">
+              Total histórico: {cumulativeStats.tradesCount} ({cumulativeStats.winsCount}W /{' '}
+              {cumulativeStats.lossesCount}L)
+            </div>
+          )}
         </div>
         <div className="rounded-lg border border-slate-800 bg-[#111827] p-4">
           <div className="text-xs text-slate-400">Drawdown Máximo Diario</div>
