@@ -11,6 +11,11 @@ const controlLimiter = createRateLimiter(30, 60_000);
 
 function setVaultCookie(res: Response, vaultToken?: string): void {
   if (!vaultToken) return;
+  console.log(`[Vault] Token size: ${vaultToken.length} bytes (max 4096)`);
+  if (vaultToken.length > 4000) {
+    console.warn(`[Vault] Skipping Set-Cookie because token exceeds browser limit (${vaultToken.length} bytes)`);
+    return;
+  }
   const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
   res.cookie(VAULT_COOKIE_NAME, vaultToken, {
     httpOnly: true,
@@ -156,16 +161,7 @@ botRouter.put('/watchlist', controlLimiter, async (req: AuthenticatedRequest, re
     activeInstId
   );
   const vaultToken = upstash.exportEncryptedServerVault(req.user!.userId);
-  if (vaultToken) {
-    const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
-    res.cookie('bot_okx_vault', vaultToken, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: isProd,
-      maxAge: 30 * 24 * 3600 * 1000,
-      path: '/',
-    });
-  }
+  setVaultCookie(res, vaultToken);
   res.json({
     ok: true,
     instIds: result.watchlist,
@@ -209,16 +205,7 @@ const handleSaveBotCredentials = async (req: AuthenticatedRequest, res: Response
     `Credenciales de OKX (${mode.toUpperCase()}) cifradas con AES-256-GCM y guardadas en Upstash`
   );
   const status = await upstash.getOkxCredentialsStatus(req.user!.userId);
-  if (status.vaultToken) {
-    const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
-    res.cookie('bot_okx_vault', status.vaultToken, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: isProd,
-      maxAge: 30 * 24 * 3600 * 1000,
-      path: '/',
-    });
-  }
+  setVaultCookie(res, status.vaultToken);
   res.json({
     ok: true,
     message: `Credenciales OKX (${mode.toUpperCase()}) cifradas con AES-256-GCM y guardadas en Upstash.`,

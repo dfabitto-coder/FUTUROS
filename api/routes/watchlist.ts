@@ -13,6 +13,11 @@ const VALID_PAIRS_SET = new Set(Object.keys(SECTOR_MAP));
 
 function setVaultCookie(res: Response, vaultToken?: string) {
   if (!vaultToken) return;
+  console.log(`[Vault] Token size: ${vaultToken.length} bytes (max 4096)`);
+  if (vaultToken.length > 4000) {
+    console.warn(`[Vault] Skipping Set-Cookie because token exceeds browser limit (${vaultToken.length} bytes)`);
+    return;
+  }
   const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
   res.cookie(VAULT_COOKIE_NAME, vaultToken, {
     httpOnly: true,

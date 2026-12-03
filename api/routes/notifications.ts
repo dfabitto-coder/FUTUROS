@@ -1,12 +1,29 @@
 import { Router, Response } from 'express';
 import { AuthenticatedRequest, requireAuth } from '../auth/authMiddleware.js';
-import { upstash } from '../services/upstashClient.js';
+import { upstash, VAULT_COOKIE_NAME } from '../services/upstashClient.js';
 import { telegramNotifier } from '../services/telegramNotifier.js';
 import { botEngine } from '../bot/botEngine.js';
 import { isValidTelegramTokenFormat, maskCredential } from '../utils/encryption.js';
 import { TelegramEventPreferences } from '../types/index.js';
 
 export const notificationsRouter = Router();
+
+function setVaultCookie(res: Response, vaultToken?: string): void {
+  if (!vaultToken) return;
+  console.log(`[Vault] Token size: ${vaultToken.length} bytes (max 4096)`);
+  if (vaultToken.length > 4000) {
+    console.warn(`[Vault] Skipping Set-Cookie because token exceeds browser limit (${vaultToken.length} bytes)`);
+    return;
+  }
+  const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+  res.cookie(VAULT_COOKIE_NAME, vaultToken, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isProd,
+    maxAge: 30 * 24 * 3600 * 1000,
+    path: '/',
+  });
+}
 
 notificationsRouter.use(requireAuth);
 
@@ -15,16 +32,7 @@ notificationsRouter.get('/', async (req: AuthenticatedRequest, res: Response) =>
   const cfg = await upstash.getDecryptedTelegramConfig(userId, true);
   const tokenFormatValid = cfg.botToken ? isValidTelegramTokenFormat(cfg.botToken) : false;
   const vaultToken = upstash.exportEncryptedServerVault(userId) || undefined;
-  if (vaultToken) {
-    const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
-    res.cookie('bot_okx_vault', vaultToken, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: isProd,
-      maxAge: 30 * 24 * 3600 * 1000,
-      path: '/',
-    });
-  }
+  setVaultCookie(res, vaultToken);
   res.json({
     configured: Boolean(cfg.botToken && cfg.chatId && tokenFormatValid),
     tokenFormatValid,
@@ -77,16 +85,7 @@ const handleSaveNotifications = async (req: AuthenticatedRequest, res: Response)
   const cfg = await upstash.getDecryptedTelegramConfig(userId);
   const tokenFormatValid = cfg.botToken ? isValidTelegramTokenFormat(cfg.botToken) : false;
   const vaultToken = upstash.exportEncryptedServerVault(userId) || undefined;
-  if (vaultToken) {
-    const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
-    res.cookie('bot_okx_vault', vaultToken, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: isProd,
-      maxAge: 30 * 24 * 3600 * 1000,
-      path: '/',
-    });
-  }
+  setVaultCookie(res, vaultToken);
   botEngine.broadcastSnapshot();
 
   res.json({

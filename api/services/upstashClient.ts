@@ -186,6 +186,10 @@ export class UpstashRedisService {
   }
 
   public exportEncryptedServerVault(userId = 'usr_admin_default'): string {
+    const MAX_VAULT_JSON_CHARS = 3000;
+    const MAX_VAULT_TOKEN_BYTES = 3850;
+    const VAULT_MAGIC_V2 = Buffer.from('V2', 'ascii');
+
     const getHashMemory = (k: string): Record<string, string> | null => {
       const entry = this.checkExpiry(k);
       if (entry && entry.type === 'hash' && entry.value) {
@@ -230,51 +234,162 @@ export class UpstashRedisService {
       'usuarios:global',
       'usuarios:usr_admin_default',
     ]);
-    const botState = getHashMemory('estado_bot');
 
-    const getListMemory = (k: string): { items: string[]; updatedAt: number } | null => {
-      const entry = this.checkExpiry(k);
-      if (entry && entry.type === 'list' && Array.isArray(entry.value) && entry.value.length > 0) {
-        return {
-          items: entry.value as string[],
-          updatedAt: entry.updatedAt || entry.fetchedAt || 0,
-        };
-      }
-      return null;
-    };
+    // Only keep minimal current botState (no openPositions, orderTimestamps, logs, or history)
+    const rawBotState = getHashMemory('estado_bot');
+    const minimalBotState: Record<string, string> | null = rawBotState?.state
+      ? {
+          state: rawBotState.state,
+          mode: rawBotState.mode || 'demo',
+          activeInstId: rawBotState.activeInstId || 'BTC-USDT-SWAP',
+          updatedAt: rawBotState.updatedAt || String(Date.now()),
+        }
+      : null;
 
-    const watchlistCandidates = [
-      getListMemory(`watchlist:${userId}`),
-      getListMemory('watchlist:global'),
-      getListMemory('watchlist:usr_admin_default'),
-    ].filter((x): x is { items: string[]; updatedAt: number } => Boolean(x));
-    watchlistCandidates.sort((a, b) => b.updatedAt - a.updatedAt);
-    const watchlistEntry = watchlistCandidates[0] || null;
+    // Skip watchlist when remote Upstash Redis is configured (already persisted in Redis)
+    let watchlistEntry: { items: string[]; updatedAt: number } | null = null;
+    if (!this.isRemoteConfigured()) {
+      const getListMemory = (k: string): { items: string[]; updatedAt: number } | null => {
+        const entry = this.checkExpiry(k);
+        if (entry && entry.type === 'list' && Array.isArray(entry.value) && entry.value.length > 0) {
+          return {
+            items: entry.value as string[],
+            updatedAt: entry.updatedAt || entry.fetchedAt || 0,
+          };
+        }
+        return null;
+      };
 
-    const vaultObj = {
+      const watchlistCandidates = [
+        getListMemory(`watchlist:${userId}`),
+        getListMemory('watchlist:global'),
+        getListMemory('watchlist:usr_admin_default'),
+      ].filter((x): x is { items: string[]; updatedAt: number } => Boolean(x));
+      watchlistCandidates.sort((a, b) => b.updatedAt - a.updatedAt);
+      watchlistEntry = watchlistCandidates[0] || null;
+    }
+
+    const vaultObj: Record<string, unknown> = {
       v: 1,
       ts: Date.now(),
       userId,
-      demo,
-      live,
-      telegram,
-      cronSecret,
-      userPrefs,
-      botState,
-      watchlist: watchlistEntry?.items || null,
-      watchlistUpdatedAt: watchlistEntry?.updatedAt || 0,
+      ...(demo ? { demo } : {}),
+      ...(live ? { live } : {}),
+      ...(telegram ? { telegram } : {}),
+      ...(cronSecret ? { cronSecret } : {}),
+      ...(userPrefs ? { userPrefs: { ...userPrefs } } : {}),
+      ...(minimalBotState ? { botState: minimalBotState } : {}),
+      ...(watchlistEntry?.items?.length
+        ? { watchlist: watchlistEntry.items, watchlistUpdatedAt: watchlistEntry.updatedAt }
+        : {}),
     };
 
-    const encrypted = encryptSecret(JSON.stringify(vaultObj));
-    return `v1.${Buffer.from(encrypted, 'utf8').toString('base64url')}`;
+    const encodeCompactToken = (obj: Record<string, unknown>): { jsonLen: number; token: string } => {
+      const jsonStr = JSON.stringify(obj);
+      let payloadStr = jsonStr;
+      try {
+        const compressed = zlib.deflateRawSync(Buffer.from(jsonStr, 'utf8'));
+        const candidate = `z:${compressed.toString('base64')}`;
+        if (candidate.length < jsonStr.length) {
+          payloadStr = candidate;
+        }
+      } catch {
+        // Fallback to uncompressed JSON
+      }
+
+      const encryptedJson = encryptSecret(payloadStr);
+      const parsedEnc = JSON.parse(encryptedJson) as { iv: string; tag: string; ciphertext: string };
+      const binaryEnvelope = Buffer.concat([
+        VAULT_MAGIC_V2,
+        Buffer.from(parsedEnc.iv, 'base64'),
+        Buffer.from(parsedEnc.tag, 'base64'),
+        Buffer.from(parsedEnc.ciphertext, 'base64'),
+      ]);
+      return {
+        jsonLen: jsonStr.length,
+        token: `v1.${binaryEnvelope.toString('base64url')}`,
+      };
+    };
+
+    const trimSteps: Array<() => boolean> = [
+      () => {
+        if ('watchlist' in vaultObj || 'watchlistUpdatedAt' in vaultObj) {
+          delete vaultObj.watchlist;
+          delete vaultObj.watchlistUpdatedAt;
+          return true;
+        }
+        return false;
+      },
+      () => {
+        if ('botState' in vaultObj) {
+          delete vaultObj.botState;
+          return true;
+        }
+        return false;
+      },
+      () => {
+        const prefs = vaultObj.userPrefs as Record<string, string> | undefined;
+        if (prefs && 'preferences' in prefs) {
+          const next = { ...prefs };
+          delete next.preferences;
+          vaultObj.userPrefs = next;
+          return true;
+        }
+        return false;
+      },
+      () => {
+        if ('userPrefs' in vaultObj) {
+          delete vaultObj.userPrefs;
+          return true;
+        }
+        return false;
+      },
+      () => {
+        if ('cronSecret' in vaultObj) {
+          delete vaultObj.cronSecret;
+          return true;
+        }
+        return false;
+      },
+    ];
+
+    let encoded = encodeCompactToken(vaultObj);
+    for (const dropNonCritical of trimSteps) {
+      if (encoded.jsonLen <= MAX_VAULT_JSON_CHARS && encoded.token.length <= MAX_VAULT_TOKEN_BYTES) {
+        break;
+      }
+      if (dropNonCritical()) {
+        encoded = encodeCompactToken(vaultObj);
+      }
+    }
+
+    return encoded.token;
   }
 
   public hydrateFromEncryptedServerVault(vaultToken?: string | null): void {
     if (!vaultToken || !vaultToken.startsWith('v1.')) return;
     try {
-      const encryptedJson = Buffer.from(vaultToken.slice(3), 'base64url').toString('utf8');
-      const plaintext = decryptSecret(encryptedJson);
+      const rawBuf = Buffer.from(vaultToken.slice(3), 'base64url');
+      let encryptedJson = '';
+
+      if (rawBuf.length >= 30 && rawBuf[0] === 0x56 && rawBuf[1] === 0x32) {
+        // Compact V2 envelope: 'V2' + iv(12) + tag(16) + ciphertext
+        const iv = rawBuf.subarray(2, 14).toString('base64');
+        const tag = rawBuf.subarray(14, 30).toString('base64');
+        const ciphertext = rawBuf.subarray(30).toString('base64');
+        encryptedJson = JSON.stringify({ iv, tag, ciphertext });
+      } else {
+        // Legacy V1 envelope: base64url of JSON { iv, tag, ciphertext }
+        encryptedJson = rawBuf.toString('utf8');
+      }
+
+      let plaintext = decryptSecret(encryptedJson);
       if (!plaintext) return;
+
+      if (plaintext.startsWith('z:')) {
+        const compressedBuf = Buffer.from(plaintext.slice(2), 'base64');
+        plaintext = zlib.inflateRawSync(compressedBuf, { maxOutputLength: 64 * 1024 }).toString('utf8');
+      }
 
       const parsed = JSON.parse(plaintext) as {
         v?: number;
@@ -289,6 +404,7 @@ export class UpstashRedisService {
         watchlist?: string[] | null;
         watchlistUpdatedAt?: number;
       };
+      if (!parsed || typeof parsed !== 'object') return;
 
       const now = Date.now();
       // Never mark vault-hydrated data as remotely "fresh" when remote Upstash is configured,
