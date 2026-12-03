@@ -298,8 +298,12 @@ export const DashboardPage: React.FC<Props> = ({
         )}
       </div>
 
-      {/* 2. KPI Cards Minimalistas: Saldo Total, P&L del Día y Posiciones Abiertas */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {/* 2. KPI Cards Minimalistas: Saldo Total, P&L del Día, P&L Histórico Acumulado y Posiciones Abiertas */}
+      <div
+        className={`grid grid-cols-1 sm:grid-cols-2 ${
+          snapshot.cumulativeStats ? 'xl:grid-cols-4' : 'lg:grid-cols-3'
+        } gap-4`}
+      >
         <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5">
           <div className="text-xs text-slate-400">Saldo Total ({status.mode.toUpperCase()})</div>
           <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-slate-100">
@@ -342,26 +346,31 @@ export const DashboardPage: React.FC<Props> = ({
               {balance.unrealizedPnlUsdt.toFixed(2)} USDT
             </span>
           </div>
-          {snapshot.cumulativeStats && (
-            <div className="mt-0.5 text-xs text-slate-400 font-mono tabular-nums">
-              Acumulado ({status.mode.toUpperCase()}):{' '}
-              <span
-                className={
-                  snapshot.cumulativeStats.pnlUsdt >= 0 ? 'text-emerald-400' : 'text-red-400'
-                }
-              >
-                {snapshot.cumulativeStats.pnlUsdt >= 0 ? '+' : ''}
-                {snapshot.cumulativeStats.pnlUsdt.toFixed(2)} USDT
-              </span>
-              {snapshot.cumulativeStats.tradesCount > 0 && (
-                <span className="text-slate-500">
-                  {' '}
-                  · {snapshot.cumulativeStats.tradesCount} ops
-                </span>
-              )}
-            </div>
-          )}
         </div>
+
+        {snapshot.cumulativeStats && (
+          <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5">
+            <div className="text-xs text-slate-400">P&amp;L Histórico Acumulado</div>
+            <div
+              className={`mt-1.5 text-2xl font-bold font-mono tabular-nums ${
+                snapshot.cumulativeStats.pnlUsdt >= 0 ? 'text-emerald-400' : 'text-red-400'
+              }`}
+            >
+              {snapshot.cumulativeStats.pnlUsdt >= 0 ? '+' : ''}
+              {snapshot.cumulativeStats.pnlUsdt.toFixed(2)} USDT
+            </div>
+            <div className="mt-1 text-xs text-slate-400 font-mono tabular-nums">
+              {snapshot.cumulativeStats.tradesCount} operaciones · {snapshot.cumulativeStats.winsCount} ganadas ·{' '}
+              {snapshot.cumulativeStats.lossesCount} perdidas
+            </div>
+            <div className="mt-0.5 text-xs text-slate-400 font-mono tabular-nums">
+              {snapshot.cumulativeStats.tradesCount > 0
+                ? ((snapshot.cumulativeStats.winsCount / snapshot.cumulativeStats.tradesCount) * 100).toFixed(1)
+                : '0.0'}
+              % de efectividad
+            </div>
+          </div>
+        )}
 
         <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5">
           <div className="text-xs text-slate-400">Posiciones Abiertas en OKX</div>
