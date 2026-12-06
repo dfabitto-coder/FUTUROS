@@ -90,8 +90,9 @@ export class KillSwitchMonitor {
       };
     }
 
-    // 6. Available balance falls below 20% of initial daily balance
+    // 6. Available balance falls below 20% of initial daily balance (ONLY on real OKX balance, never on API errors)
     if (
+      balance.source !== 'okx_api_error' &&
       balance.initialDailyBalanceUsdt > 0 &&
       balance.availEqUsdt < balance.initialDailyBalanceUsdt * 0.2
     ) {

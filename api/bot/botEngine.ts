@@ -78,6 +78,8 @@ export class BotEngine {
   private healthCheckCandleCache: Map<string, { ts: number; candles: Candle[] }> = new Map();
   private lastWatchlistReviewTs: number | null = null;
   private watchlistReviewCandleCache: Map<string, { ts: number; candles: Candle[] }> = new Map();
+  private balanceRetryTimer: NodeJS.Timeout | null = null;
+  private lastBalanceFallbackLogTs = 0;
   private isShuttingDown = false;
 
   public attachSocketServer(io: SocketIOServer): void {
@@ -892,6 +894,12 @@ export class BotEngine {
       this.mode,
       positionManager.getOpenPositions()
     );
+    if (balance.source === 'okx_api_error' && balance.totalEqUsdt <= 0) {
+      return {
+        executed: false,
+        message: 'Sin balance conocido de OKX (error de conexión); omitiendo nuevas entradas hasta reconexión.',
+      };
+    }
     const openPosForPair = positionManager.getPositionByInstId(instId) || null;
 
     // Autonomous Regime-Based Strategy Adaptation when no positions are open.
@@ -1268,6 +1276,26 @@ export class BotEngine {
       this.mode,
       positionManager.getOpenPositions()
     );
+    if (balance.source === 'okx_api_error') {
+      const knownBal = balance.availEqUsdt > 0 ? balance.availEqUsdt : balance.totalEqUsdt;
+      const warnMsg = `[KillSwitch] No se pudo leer balance de OKX, usando último conocido: ${knownBal.toFixed(
+        2
+      )} USDT`;
+      console.warn(warnMsg);
+      const now = Date.now();
+      if (now - this.lastBalanceFallbackLogTs >= 5 * 60_000) {
+        this.lastBalanceFallbackLogTs = now;
+        await this.log(
+          'WARN',
+          'KillSwitch',
+          `${warnMsg}${balance.error ? ` (${balance.error})` : ''}. Reintentando conexión en 5 min.`
+        );
+      }
+      this.scheduleBalanceReconnectRetry();
+    } else {
+      this.clearBalanceReconnectRetry();
+    }
+
     const openPositions = positionManager.getOpenPositions();
     const correlationMatrix = riskManager.computeCorrelationMatrix(
       strategyEngine.getCandlesMap(),
@@ -1308,6 +1336,44 @@ export class BotEngine {
         this.broadcastSnapshot();
       }
     }
+  }
+
+  private clearBalanceReconnectRetry(): void {
+    if (this.balanceRetryTimer) {
+      clearTimeout(this.balanceRetryTimer);
+      this.balanceRetryTimer = null;
+    }
+  }
+
+  private scheduleBalanceReconnectRetry(): void {
+    if (this.isShuttingDown || process.env.VERCEL || this.balanceRetryTimer) return;
+    this.balanceRetryTimer = setTimeout(() => {
+      this.balanceRetryTimer = null;
+      if (this.isShuttingDown || (this.state !== 'RUNNING' && this.state !== 'PAUSED')) return;
+      void (async () => {
+        try {
+          const retryBal = await okxRest.getAccountBalance(
+            this.activeUserId,
+            this.mode,
+            positionManager.getOpenPositions(),
+            true
+          );
+          if (retryBal.source === 'okx_api') {
+            await this.log(
+              'INFO',
+              'KillSwitch',
+              `[KillSwitch] Conexión con OKX restablecida. Balance actual: ${retryBal.availEqUsdt.toFixed(
+                2
+              )} USDT.`
+            );
+            this.broadcastSnapshot();
+          }
+          await this.periodicRiskAndHealthCheck();
+        } catch {
+          this.scheduleBalanceReconnectRetry();
+        }
+      })();
+    }, 5 * 60_000);
   }
 
   public async triggerKillSwitch(reason: string, skipPersist = false): Promise<void> {
@@ -2986,6 +3052,7 @@ export class BotEngine {
       }`
     );
 
+    this.clearBalanceReconnectRetry();
     okxWs.stop();
     upstash.flushSnapshotSync();
   }

@@ -99,6 +99,8 @@ export class OkxRestClient {
   private confirmedOrderCache: Map<string, OrderRecord> = new Map();
   private accountConfigCache: Map<string, { config: OkxAccountConfig; ts: number }> = new Map();
   private accountBalanceCache: Map<string, { balance: AccountBalance; ts: number }> = new Map();
+  private lastKnownGoodBalance: Map<string, AccountBalance> = new Map();
+  private balanceRetryAfter: Map<string, { retryAt: number; error: string }> = new Map();
   private ordersHistoryCache: Map<string, { orders: OrderRecord[]; ts: number }> = new Map();
   private candlesMemoryCache: Map<string, { candles: Candle[]; ts: number }> = new Map();
   private instrumentInfoCache: Map<string, { info: InstrumentInfo; ts: number }> = new Map();
@@ -114,6 +116,7 @@ export class OkxRestClient {
 
   public invalidateBalanceCache(): void {
     this.accountBalanceCache.clear();
+    this.balanceRetryAfter.clear();
     this.ordersHistoryCache.clear();
   }
 
@@ -372,7 +375,7 @@ export class OkxRestClient {
     return fallback;
   }
 
-  // 1. GET /api/v5/account/balance (cached in memory for 60s to minimize OKX & Upstash getDailyStats calls per tick)
+  // 1. GET /api/v5/account/balance (cached in memory for 60s; falls back to last known good balance in memory/Redis on error)
   public async getAccountBalance(
     userId: string,
     mode: TradingMode,
@@ -383,7 +386,46 @@ export class OkxRestClient {
     const cached = this.accountBalanceCache.get(cacheKey);
     const dailyStats = await upstash.getDailyStats(undefined, forceRefresh);
 
-    if (!forceRefresh && cached && Date.now() - cached.ts < 60_000) {
+    const buildFallbackBalance = async (errMsg: string): Promise<AccountBalance> => {
+      const knownGood =
+        this.lastKnownGoodBalance.get(cacheKey) ||
+        (await upstash.getLastKnownBalance(mode));
+      if (knownGood) {
+        this.lastKnownGoodBalance.set(cacheKey, knownGood);
+        const initialDaily =
+          dailyStats.startingBalanceUsdt ||
+          knownGood.initialDailyBalanceUsdt ||
+          knownGood.totalEqUsdt ||
+          10000;
+        return {
+          ...knownGood,
+          dailyRealizedPnlUsdt: Number(dailyStats.pnlUsdt.toFixed(2)),
+          dailyRealizedPnlPercent: Number(
+            (initialDaily > 0 ? (dailyStats.pnlUsdt / initialDaily) * 100 : 0).toFixed(2)
+          ),
+          initialDailyBalanceUsdt: initialDaily,
+          mode,
+          source: 'okx_api_error',
+          error: errMsg,
+        };
+      }
+
+      return {
+        totalEqUsdt: 0,
+        availEqUsdt: 0,
+        frozenUsdt: 0,
+        unrealizedPnlUsdt: 0,
+        dailyRealizedPnlUsdt: Number(dailyStats.pnlUsdt.toFixed(2)),
+        dailyRealizedPnlPercent: 0,
+        initialDailyBalanceUsdt: 0,
+        mode,
+        source: 'okx_api_error',
+        error: errMsg,
+        updatedAt: Date.now(),
+      };
+    };
+
+    if (!forceRefresh && cached && cached.balance.source === 'okx_api' && Date.now() - cached.ts < 60_000) {
       const initialDaily =
         dailyStats.startingBalanceUsdt || cached.balance.totalEqUsdt || 10000;
       return {
@@ -395,6 +437,12 @@ export class OkxRestClient {
         initialDailyBalanceUsdt: initialDaily,
       };
     }
+
+    const retryState = this.balanceRetryAfter.get(cacheKey);
+    if (!forceRefresh && retryState && Date.now() < retryState.retryAt) {
+      return buildFallbackBalance(retryState.error);
+    }
+
     const res = await this.requestPrivate<
       Array<{
         totalEq: string;
@@ -441,26 +489,20 @@ export class OkxRestClient {
         source: 'okx_api',
         updatedAt: Date.now(),
       };
+      this.balanceRetryAfter.delete(cacheKey);
       this.accountBalanceCache.set(cacheKey, { balance, ts: Date.now() });
+      this.lastKnownGoodBalance.set(cacheKey, balance);
+      void upstash.saveLastKnownBalance(mode, balance);
       return balance;
     }
 
-    // SI FALLA OKX O NO HAY CREDENCIALES: Devolvemos ceros y el error real.
-    const errBalance = {
-      totalEqUsdt: 0,
-      availEqUsdt: 0,
-      frozenUsdt: 0,
-      unrealizedPnlUsdt: 0,
-      dailyRealizedPnlUsdt: Number(dailyStats.pnlUsdt.toFixed(2)),
-      dailyRealizedPnlPercent: 0,
-      initialDailyBalanceUsdt: 0,
-      mode,
-      source: 'okx_api_error',
-      error: res.error || 'Error desconocido al conectar con OKX',
-      updatedAt: Date.now(),
-    } as AccountBalance;
-    this.accountBalanceCache.set(cacheKey, { balance: errBalance, ts: Date.now() });
-    return errBalance;
+    // On OKX API error/timeout: never overwrite lastKnownGoodBalance with 0 and retry after 5 minutes
+    const errMsg = res.error || 'Error desconocido al conectar con OKX';
+    this.balanceRetryAfter.set(cacheKey, {
+      retryAt: Date.now() + 5 * 60_000,
+      error: errMsg,
+    });
+    return buildFallbackBalance(errMsg);
   }
 
   // 2. GET /api/v5/account/positions (real synchronization & reconciliation with OKX)

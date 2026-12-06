@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
 import {
+  AccountBalance,
   AuditEntry,
   BotState,
   Candle,
@@ -73,7 +74,8 @@ function getReadCacheTtlMs(key: string): number {
     key === 'ordenes_recientes' ||
     key === 'logs_recientes' ||
     key.startsWith('estadisticas_diarias:') ||
-    key.startsWith('estadisticas_acumuladas:')
+    key.startsWith('estadisticas_acumuladas:') ||
+    key.startsWith('ultimo_balance:')
   ) {
     return 15_000;
   }
@@ -90,6 +92,7 @@ export class UpstashRedisService {
   private saveTimer: NodeJS.Timeout | null = null;
   private quotaExceededUntil = 0;
   private lastQuotaError: string | null = null;
+  private lastBalancePersistMeta: Map<string, { ts: number; totalEqUsdt: number }> = new Map();
 
   constructor() {
     this.refreshEnvConfig();
@@ -1603,6 +1606,54 @@ export class UpstashRedisService {
       },
       86400 * 365 * 10
     );
+  }
+
+  public async saveLastKnownBalance(mode: TradingMode, balance: AccountBalance): Promise<void> {
+    if (balance.source !== 'okx_api' || !Number.isFinite(balance.totalEqUsdt) || balance.totalEqUsdt < 0) {
+      return;
+    }
+    const now = Date.now();
+    const meta = this.lastBalancePersistMeta.get(mode);
+    if (meta && now - meta.ts < 5 * 60_000 && Math.abs(meta.totalEqUsdt - balance.totalEqUsdt) < 1) {
+      return;
+    }
+    this.lastBalancePersistMeta.set(mode, { ts: now, totalEqUsdt: balance.totalEqUsdt });
+    await this.hset(
+      `ultimo_balance:${mode}`,
+      {
+        totalEqUsdt: String(balance.totalEqUsdt),
+        availEqUsdt: String(balance.availEqUsdt),
+        usdtEqUsdt: String(balance.usdtEqUsdt ?? balance.availEqUsdt),
+        frozenUsdt: String(balance.frozenUsdt),
+        unrealizedPnlUsdt: String(balance.unrealizedPnlUsdt),
+        initialDailyBalanceUsdt: String(balance.initialDailyBalanceUsdt),
+        updatedAt: String(balance.updatedAt || now),
+      },
+      86400 * 30
+    );
+  }
+
+  public async getLastKnownBalance(mode: TradingMode): Promise<AccountBalance | null> {
+    const hash = await this.hgetall(`ultimo_balance:${mode}`);
+    if (!hash || !hash.updatedAt) return null;
+    const totalEqUsdt = Number(hash.totalEqUsdt);
+    const availEqUsdt = Number(hash.availEqUsdt);
+    if (!Number.isFinite(totalEqUsdt) || !Number.isFinite(availEqUsdt)) return null;
+    return {
+      totalEqUsdt,
+      availEqUsdt,
+      usdtEqUsdt: Number.isFinite(Number(hash.usdtEqUsdt)) ? Number(hash.usdtEqUsdt) : availEqUsdt,
+      frozenUsdt: Number.isFinite(Number(hash.frozenUsdt)) ? Number(hash.frozenUsdt) : 0,
+      unrealizedPnlUsdt: Number.isFinite(Number(hash.unrealizedPnlUsdt)) ? Number(hash.unrealizedPnlUsdt) : 0,
+      dailyRealizedPnlUsdt: 0,
+      dailyRealizedPnlPercent: 0,
+      initialDailyBalanceUsdt: Number.isFinite(Number(hash.initialDailyBalanceUsdt))
+        ? Number(hash.initialDailyBalanceUsdt)
+        : totalEqUsdt,
+      mode,
+      source: 'okx_api_error',
+      updatedAt: Number(hash.updatedAt) || Date.now(),
+    };
   }
 
   private parseRecentCloseKeys(
