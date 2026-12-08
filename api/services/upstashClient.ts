@@ -92,6 +92,9 @@ export class UpstashRedisService {
   private saveTimer: NodeJS.Timeout | null = null;
   private quotaExceededUntil = 0;
   private lastQuotaError: string | null = null;
+  private lastRemoteError: string | null = null;
+  private pendingRemoteSyncKeys: Set<string> = new Set();
+  private lastRemoteWarnTs: Map<string, number> = new Map();
   private lastBalancePersistMeta: Map<string, { ts: number; totalEqUsdt: number }> = new Map();
 
   constructor() {
@@ -499,6 +502,8 @@ export class UpstashRedisService {
     }
 
     for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
       try {
         const res = await fetch(this.restUrl, {
           method: 'POST',
@@ -507,6 +512,7 @@ export class UpstashRedisService {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify(command),
+          signal: controller.signal,
         });
 
         const data = (await res.json().catch(() => ({}))) as {
@@ -516,6 +522,7 @@ export class UpstashRedisService {
 
         if (!res.ok || data.error) {
           const errMsg = String(data.error || `HTTP ${res.status}`);
+          this.lastRemoteError = errMsg;
           if (
             res.status === 429 ||
             /max.*request.*limit|maxmemory|OOM|quota|exceeded/i.test(errMsg)
@@ -532,11 +539,15 @@ export class UpstashRedisService {
         this.connected = true;
         this.lastPingTs = Date.now();
         this.lastQuotaError = null;
+        this.lastRemoteError = null;
         return data.result;
-      } catch {
+      } catch (err) {
+        this.lastRemoteError = (err as Error)?.message || 'Network error';
         if (attempt === 0) continue;
         this.connected = true;
         return null;
+      } finally {
+        clearTimeout(timeoutId);
       }
     }
     return null;
@@ -588,8 +599,8 @@ export class UpstashRedisService {
     if (this.isRemoteConfigured() && !this.isQuotaExceeded()) {
       const res = await this.execRemote(['PING']);
       if (res === 'PONG') {
-        if (this.lastQuotaError !== null) {
-          console.log('[Upstash] Quota recovered, syncing critical keys...');
+        if (this.lastQuotaError !== null || this.pendingRemoteSyncKeys.size > 0) {
+          console.log('[Upstash] Connection/quota recovered, syncing pending critical keys...');
           await this.syncCriticalKeysToRemote();
           this.lastQuotaError = null;
         }
@@ -705,30 +716,57 @@ export class UpstashRedisService {
       for (const [k, v] of Object.entries(fields)) {
         flat.push(k, String(v));
       }
+      if (flat.length === 0) return;
+
+      const isHighPriorityKey =
+        key.startsWith('credenciales:') ||
+        key.startsWith('telegram:') ||
+        key.startsWith('usuarios:') ||
+        key === 'config:cron_secret';
+
+      if (this.isQuotaExceeded() && !isHighPriorityKey) {
+        this.pendingRemoteSyncKeys.add(key);
+        this.flushSnapshotSync();
+        return;
+      }
 
       let saved = false;
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
-          const result = await this.execRemote(['HSET', key, ...flat], attempt > 0);
+          const result = await this.execRemote(['HSET', key, ...flat], attempt > 0 && isHighPriorityKey);
           if (result !== null && result !== undefined) {
             saved = true;
             break;
           }
+          if (this.isQuotaExceeded() && !isHighPriorityKey) {
+            break;
+          }
         } catch (err) {
-          console.error(`[Upstash] hset failed for key ${key} (attempt ${attempt + 1}/3):`, err);
+          this.lastRemoteError = (err as Error)?.message || 'Unknown HSET error';
         }
 
         if (attempt < 2) {
-          await new Promise(resolve => setTimeout(resolve, Math.pow(2, attempt) * 100));
+          await new Promise(resolve => setTimeout(resolve, Math.pow(2, attempt) * 150));
         }
       }
 
-      if (!saved) {
-        console.error(`[Upstash] CRITICAL: Failed to save ${key} to remote after 3 attempts. Data only in RAM.`);
-      }
-
-      if (ttlSeconds && saved) {
-        await this.execRemote(['EXPIRE', key, ttlSeconds]);
+      if (saved) {
+        this.pendingRemoteSyncKeys.delete(key);
+        if (ttlSeconds) {
+          await this.execRemote(['EXPIRE', key, ttlSeconds]);
+        }
+      } else {
+        this.pendingRemoteSyncKeys.add(key);
+        this.flushSnapshotSync();
+        const warnNow = Date.now();
+        const prevWarn = this.lastRemoteWarnTs.get(key) || 0;
+        if (warnNow - prevWarn >= 60_000) {
+          this.lastRemoteWarnTs.set(key, warnNow);
+          const reason = this.lastQuotaError || this.lastRemoteError || 'sin respuesta de Upstash';
+          console.warn(
+            `[Upstash] Remote HSET deferred for ${key} (${reason}). Persisted locally and queued for re-sync.`
+          );
+        }
       }
     }
   }
@@ -2000,22 +2038,28 @@ export class UpstashRedisService {
       return { synced: 0, failed: 0 };
     }
 
-    const criticalKeys = [
-      'usuarios:global',
-      'credenciales:global:demo',
-      'credenciales:global:live',
-      'telegram:global',
-      'watchlist:global',
-      'estado_bot',
-      'config:cron_secret',
-    ];
+    const keysToSync = Array.from(
+      new Set([
+        'usuarios:global',
+        'credenciales:global:demo',
+        'credenciales:global:live',
+        'telegram:global',
+        'watchlist:global',
+        'estado_bot',
+        'config:cron_secret',
+        ...this.pendingRemoteSyncKeys,
+      ])
+    );
 
     let synced = 0;
     let failed = 0;
 
-    for (const key of criticalKeys) {
+    for (const key of keysToSync) {
       const entry = this.checkExpiry(key);
-      if (!entry) continue;
+      if (!entry) {
+        this.pendingRemoteSyncKeys.delete(key);
+        continue;
+      }
 
       try {
         if (entry.type === 'hash' && entry.value) {
@@ -2024,8 +2068,13 @@ export class UpstashRedisService {
           for (const [k, v] of Object.entries(hash)) {
             flat.push(k, String(v));
           }
+          if (flat.length === 0) {
+            this.pendingRemoteSyncKeys.delete(key);
+            continue;
+          }
           const result = await this.execRemote(['HSET', key, ...flat], true);
           if (result !== null && result !== undefined) {
+            this.pendingRemoteSyncKeys.delete(key);
             synced++;
           } else {
             failed++;
@@ -2036,23 +2085,26 @@ export class UpstashRedisService {
           if (items.length > 0) {
             const result = await this.execRemote(['RPUSH', key, ...items], true);
             if (result !== null && result !== undefined) {
+              this.pendingRemoteSyncKeys.delete(key);
               synced++;
             } else {
               failed++;
             }
+          } else {
+            this.pendingRemoteSyncKeys.delete(key);
           }
         }
       } catch (err) {
-        console.error(`[Upstash] Failed to sync key ${key}:`, err);
+        console.warn(`[Upstash] Deferred sync failed for ${key}:`, (err as Error)?.message || err);
         failed++;
       }
     }
 
     if (synced > 0) {
-      console.log(`[Upstash] ✅ Synced ${synced} critical keys to remote after quota recovery`);
+      console.log(`[Upstash] ✅ Synced ${synced} critical keys to remote after recovery`);
     }
     if (failed > 0) {
-      console.error(`[Upstash] ❌ Failed to sync ${failed} critical keys`);
+      console.warn(`[Upstash] ⚠️ ${failed} keys remain queued for remote sync`);
     }
 
     return { synced, failed };
