@@ -334,3 +334,32 @@ botRouter.get('/walk-forward-weekly-history', async (_req: AuthenticatedRequest,
     res.status(500).json({ ok: false, error: (err as Error).message });
   }
 });
+
+botRouter.get('/self-adaptation/status', async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    const status = await botEngine.getSelfAdaptationStatus();
+    res.json({ ok: true, status });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: (err as Error).message });
+  }
+});
+
+botRouter.post('/self-adaptation/clear-block', controlLimiter, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { blockKey } = req.body as { blockKey?: string };
+    const cleanKey = typeof blockKey === 'string' ? blockKey.trim() : '';
+    if (!cleanKey) {
+      res.status(400).json({ ok: false, error: 'blockKey es obligatorio.' });
+      return;
+    }
+    const status = await botEngine.clearAdaptiveBlock(
+      req.user!.userId,
+      req.user!.email,
+      cleanKey
+    );
+    res.json({ ok: true, status });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: (err as Error).message });
+  }
+});
+

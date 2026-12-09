@@ -8,6 +8,7 @@ import {
   OrderRecord,
   Position,
   RiskProfile,
+  SelfAdaptationStatus,
   StrategyConfig,
   StrategyProposal,
   TradePerformanceBreakdown,
@@ -663,4 +664,15 @@ export const botApi = {
       upstash: { connected: boolean; driver: string; latencyMs: number };
       okxWebSocket: { connected: boolean; endpoint: string; disconnectedSeconds: number };
     }>('/api/health/detailed'),
+
+  getSelfAdaptationStatus: () =>
+    apiRequest<{ ok: boolean; status: SelfAdaptationStatus }>('/api/bot/self-adaptation/status'),
+  clearAdaptiveBlock: (blockKey: string) =>
+    apiRequest<{ ok: boolean; status: SelfAdaptationStatus }>(
+      '/api/bot/self-adaptation/clear-block',
+      {
+        method: 'POST',
+        body: JSON.stringify({ blockKey }),
+      }
+    ),
 };

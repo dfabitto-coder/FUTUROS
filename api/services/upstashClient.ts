@@ -3,14 +3,17 @@ import path from 'path';
 import zlib from 'zlib';
 import {
   AccountBalance,
+  AdaptiveBlockEntry,
   AuditEntry,
   BotState,
+  CalibrationRollbackCheckpoint,
   Candle,
   CumulativeStats,
   LogEntry,
   MarketRegime,
   OrderRecord,
   Position,
+  SelfAdaptationEvent,
   StrategyConfig,
   StrategyProposal,
   TelegramEventPreferences,
@@ -2062,6 +2065,69 @@ export class UpstashRedisService {
     for (const item of raw) {
       try {
         out.push(JSON.parse(item) as WeeklyWalkForwardResult);
+      } catch {
+        // skip corrupted record
+      }
+    }
+    return out;
+  }
+
+  public async getCalibrationCheckpoint(
+    mode: TradingMode
+  ): Promise<CalibrationRollbackCheckpoint | null> {
+    const raw = await this.get(`auto_adapt:checkpoint:${mode}`);
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as CalibrationRollbackCheckpoint;
+    } catch {
+      return null;
+    }
+  }
+
+  public async saveCalibrationCheckpoint(
+    mode: TradingMode,
+    checkpoint: CalibrationRollbackCheckpoint
+  ): Promise<void> {
+    const ttl180Days = 86400 * 180;
+    await this.set(`auto_adapt:checkpoint:${mode}`, JSON.stringify(checkpoint), ttl180Days);
+    this.flushSnapshotSync();
+  }
+
+  public async getAdaptiveBlocks(mode: TradingMode): Promise<AdaptiveBlockEntry[]> {
+    const raw = await this.get(`auto_adapt:blocks:${mode}`);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as AdaptiveBlockEntry[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  public async saveAdaptiveBlocks(
+    mode: TradingMode,
+    blocks: AdaptiveBlockEntry[]
+  ): Promise<void> {
+    const ttl90Days = 86400 * 90;
+    await this.set(`auto_adapt:blocks:${mode}`, JSON.stringify(blocks), ttl90Days);
+    this.flushSnapshotSync();
+  }
+
+  public async pushSelfAdaptationEvent(
+    mode: TradingMode,
+    event: SelfAdaptationEvent
+  ): Promise<void> {
+    const ttl180Days = 86400 * 180;
+    await this.lpush(`auto_adapt:events:${mode}`, JSON.stringify(event), 25, ttl180Days);
+    this.flushSnapshotSync();
+  }
+
+  public async getSelfAdaptationEvents(mode: TradingMode): Promise<SelfAdaptationEvent[]> {
+    const raw = await this.lrange(`auto_adapt:events:${mode}`, 0, 19);
+    const out: SelfAdaptationEvent[] = [];
+    for (const item of raw) {
+      try {
+        out.push(JSON.parse(item) as SelfAdaptationEvent);
       } catch {
         // skip corrupted record
       }

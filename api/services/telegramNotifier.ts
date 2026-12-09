@@ -169,6 +169,79 @@ export class TelegramNotifierService {
     );
   }
 
+  public async notifyAutoCalibrationApplied(params: {
+    userId: string;
+    mode: string;
+    instId: string;
+    timeframe: string;
+    efficiencyRatioPercent: number;
+    oosProfitFactor: number;
+    oosNetPnlPercent: number;
+    prevParams: {
+      emaFast: number;
+      emaSlow: number;
+      stopLossPercent: number;
+      takeProfitPercent: number;
+    };
+    nextParams: {
+      emaFast: number;
+      emaSlow: number;
+      stopLossPercent: number;
+      takeProfitPercent: number;
+    };
+    proposalId: string;
+  }): Promise<{ sent: boolean; reason?: string }> {
+    const sign = params.oosNetPnlPercent >= 0 ? '+' : '';
+    const message =
+      `🤖 <b>Auto-Calibración Walk-Forward Aplicada (${params.mode.toUpperCase()})</b>\n` +
+      `Par: <b>${params.instId}</b> (${params.timeframe}) · ID: <code>${params.proposalId}</code>\n` +
+      `OOS: PF <b>${params.oosProfitFactor.toFixed(2)}</b> | Retorno <b>${sign}${params.oosNetPnlPercent.toFixed(2)}%</b> | Eficiencia <b>${params.efficiencyRatioPercent}%</b>\n` +
+      `Antes: EMA ${params.prevParams.emaFast}/${params.prevParams.emaSlow} · SL ${params.prevParams.stopLossPercent}% · TP ${params.prevParams.takeProfitPercent}%\n` +
+      `Ahora: EMA ${params.nextParams.emaFast}/${params.nextParams.emaSlow} · SL ${params.nextParams.stopLossPercent}% · TP ${params.nextParams.takeProfitPercent}%\n` +
+      `<i>Monitoreando próximos 5–10 trades para reversión automática si empeora.</i>`;
+    return this.notify(
+      params.userId,
+      'strategyRecommendation',
+      'Auto-Calibración Aplicada',
+      message,
+      message
+    );
+  }
+
+  public async notifyAutoCalibrationRollback(params: {
+    userId: string;
+    mode: string;
+    reason: string;
+  }): Promise<{ sent: boolean; reason?: string }> {
+    const message =
+      `↩️ <b>Reversión Automática de Parámetros (${params.mode.toUpperCase()})</b>\n` +
+      `${params.reason}`;
+    return this.notify(
+      params.userId,
+      'strategyRecommendation',
+      'Reversión Automática',
+      message,
+      message
+    );
+  }
+
+  public async notifyAdaptiveBlockTriggered(params: {
+    userId: string;
+    mode: string;
+    reason: string;
+  }): Promise<{ sent: boolean; reason?: string }> {
+    const message =
+      `🛑 <b>Filtro Adaptativo 7d Activado (${params.mode.toUpperCase()})</b>\n` +
+      `${params.reason}`;
+    return this.notify(
+      params.userId,
+      'strategyRecommendation',
+      'Bloqueo Adaptativo',
+      message,
+      message
+    );
+  }
+
   /**
    * Mandatory Notification: Risk Profile Change
    * Exact required text: "📊 FUTUROS - ⚙️ Perfil de riesgo cambiado a [Perfil]"

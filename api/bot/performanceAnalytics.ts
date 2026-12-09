@@ -107,10 +107,10 @@ function finalizeBuckets(map: Map<string, MutableAccumulator>): TradePerformance
     .sort((a, b) => b.netPnlUsdt - a.netPnlUsdt || b.tradesCount - a.tradesCount);
 }
 
-export function computeTradePerformanceBreakdown(
+export function deduplicateClosedOrders(
   orders: OrderRecord[],
   mode: TradingMode
-): TradePerformanceBreakdown {
+): OrderRecord[] {
   const closedOrders = orders.filter(
     (o) => o.mode === mode && typeof o.pnl === 'number' && Number.isFinite(o.pnl)
   );
@@ -134,6 +134,14 @@ export function computeTradePerformanceBreakdown(
       deduped.push(ord);
     }
   }
+  return deduped;
+}
+
+export function computeTradePerformanceBreakdown(
+  orders: OrderRecord[],
+  mode: TradingMode
+): TradePerformanceBreakdown {
+  const deduped = deduplicateClosedOrders(orders, mode);
 
   const byStrategyMap = new Map<string, MutableAccumulator>();
   const byRegimeMap = new Map<string, MutableAccumulator>();

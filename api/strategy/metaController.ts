@@ -98,9 +98,17 @@ export class StrategyMetaController {
     // Sort by Profit Factor descending
     rankings.sort((a, b) => b.profitFactor - a.profitFactor);
     const winner = rankings[0];
-    const switchMode = baseConfig.strategySwitchMode || 'propose';
+    const { isSelfAdaptationActive } = await import('../bot/selfAdaptation.js');
+    const rawSwitchMode = baseConfig.strategySwitchMode || 'propose';
+    const selfAdaptActive = isSelfAdaptationActive(baseConfig, botEngine.getMode());
+    const effectiveSwitchMode =
+      rawSwitchMode === 'off'
+        ? 'off'
+        : rawSwitchMode === 'auto' || selfAdaptActive
+        ? 'auto'
+        : 'propose';
 
-    if (switchMode === 'auto') {
+    if (effectiveSwitchMode === 'auto') {
       const switchId = `AUTO-${Date.now().toString(36).toUpperCase()}`;
 
       await botEngine.applyAutonomousStrategySwitch({

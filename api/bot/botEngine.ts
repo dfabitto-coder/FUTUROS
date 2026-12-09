@@ -1,9 +1,11 @@
 import { Server as SocketIOServer } from 'socket.io';
 import {
   AccountBalance,
+  AdaptiveBlockEntry,
   AuditEntry,
   BotState,
   BotStatusSnapshot,
+  CalibrationRollbackCheckpoint,
   Candle,
   LogEntry,
   MarketRegime,
@@ -11,6 +13,8 @@ import {
   Position,
   RiskProfile,
   Sector,
+  SelfAdaptationEvent,
+  SelfAdaptationStatus,
   StrategyConfig,
   StrategyProposal,
   TradeEntryContext,
@@ -43,6 +47,15 @@ import {
 import { detectMarketRegime } from '../strategy/regimeDetector.js';
 import { runWalkForwardValidation } from '../backtest/walkForward.js';
 import { computeTradePerformanceBreakdown } from './performanceAnalytics.js';
+import {
+  evaluateAdaptiveEntryGuard,
+  evaluateBoundedWalkForwardAutoApply,
+  evaluateCalibrationRollback,
+  getEffectiveSelfAdaptationMode,
+  isSelfAdaptationActive,
+  MIN_TRADES_FOR_HISTORY_RULES,
+  selectBestStrategyFromHistory,
+} from './selfAdaptation.js';
 import { positionManager } from './positionManager.js';
 import { strategyEngine } from './strategyEngine.js';
 import { orderExecutor } from './orderExecutor.js';
@@ -340,7 +353,7 @@ export class BotEngine {
       await this.log('WARN', 'WatchlistReview', `Error en revisión semanal de watchlist: ${(err as Error).message}`);
     }
 
-    // 1.8 Weekly Walk-Forward Calibration (Sundays 9:00 PM Colombia or every 7 days; creates pending proposal ONLY if PASA)
+    // 1.8 Weekly Walk-Forward Calibration (Sundays 9:00 PM Colombia or every 7 days)
     try {
       await this.weeklyWalkForwardCalibration(false);
     } catch (err) {
@@ -349,6 +362,19 @@ export class BotEngine {
         'WeeklyWalkForward',
         `Error en calibración Walk-Forward semanal: ${(err as Error).message}`
       );
+    }
+
+    // 1.9 Monitor post-calibration performance & execute automatic rollback if needed
+    if (isSelfAdaptationActive(this.config, this.mode)) {
+      try {
+        await this.checkAndRunCalibrationRollback();
+      } catch (err) {
+        await this.log(
+          'WARN',
+          'SelfAdaptation',
+          `Error verificando rollback automático: ${(err as Error).message}`
+        );
+      }
     }
 
     let traded = false;
@@ -926,17 +952,41 @@ export class BotEngine {
       };
     }
     const openPosForPair = positionManager.getPositionByInstId(instId) || null;
+    const selfAdaptActive = isSelfAdaptationActive(this.config, this.mode);
+    const rawSwitchMode = this.config.strategySwitchMode || 'propose';
+    const effectiveSwitchMode =
+      rawSwitchMode === 'off'
+        ? 'off'
+        : rawSwitchMode === 'auto' || selfAdaptActive
+        ? 'auto'
+        : 'propose';
 
-    // Regime-Based Strategy Adaptation when no positions are open.
-    // Respects config.strategySwitchMode: 'propose' (default, requires approval), 'auto', or 'off'.
-    const switchMode = this.config.strategySwitchMode || 'propose';
+    const needsBreakdown =
+      selfAdaptActive ||
+      (effectiveSwitchMode !== 'off' &&
+        instId === this.activeInstId &&
+        positionManager.getOpenPositions().length === 0);
+    const performanceBreakdown = needsBreakdown
+      ? computeTradePerformanceBreakdown(await upstash.getRecentOrders(500), this.mode)
+      : null;
+
+    // Regime + Real-History Strategy Adaptation when no positions are open.
     if (
-      switchMode !== 'off' &&
+      effectiveSwitchMode !== 'off' &&
       instId === this.activeInstId &&
       positionManager.getOpenPositions().length === 0 &&
       Date.now() - this.lastStrategySwitchTs >= 15 * 60 * 1000
     ) {
       const detectedRegime = strategyEngine.getActiveRegime(instId);
+      const histChoice =
+        selfAdaptActive && performanceBreakdown
+          ? selectBestStrategyFromHistory({
+              breakdown: performanceBreakdown,
+              detectedRegime,
+              currentStrategyId: this.config.activeStrategyId,
+            })
+          : null;
+
       const regimeMap: Record<
         string,
         { id: StrategyConfig['activeStrategyId']; name: string } | undefined
@@ -946,10 +996,26 @@ export class BotEngine {
         RANGING: { id: 'mean_reversion', name: 'Bollinger + RSI Mean Reversion' },
         HIGH_VOLATILITY: { id: 'bollinger_trend', name: 'Bollinger Volatility Breakout' },
       };
-      const recommended = regimeMap[detectedRegime];
+      const fallbackRec = regimeMap[detectedRegime];
+      const recommended = histChoice
+        ? {
+            id: histChoice.recommendedStrategyId,
+            name: histChoice.recommendedName,
+            source: 'real_history' as const,
+            reason: histChoice.reason,
+          }
+        : fallbackRec
+        ? {
+            id: fallbackRec.id,
+            name: fallbackRec.name,
+            source: 'regime_map' as const,
+            reason: `Régimen ${detectedRegime} en ${instId}`,
+          }
+        : undefined;
+
       if (recommended && recommended.id !== this.config.activeStrategyId) {
         this.lastStrategySwitchTs = Date.now();
-        if (switchMode === 'auto') {
+        if (effectiveSwitchMode === 'auto') {
           const autoPropId = `AUTO-${Date.now().toString(36).toUpperCase()}`;
           await this.applyAutonomousStrategySwitch({
             userId: this.activeUserId,
@@ -958,6 +1024,15 @@ export class BotEngine {
             regime: detectedRegime,
             proposalId: autoPropId,
           });
+          if (recommended.source === 'real_history') {
+            await upstash.pushSelfAdaptationEvent(this.mode, {
+              id: `SAE-${Date.now().toString(36).toUpperCase()}`,
+              ts: Date.now(),
+              mode: this.mode,
+              type: 'strategy_switch',
+              summary: recommended.reason,
+            });
+          }
           await telegramNotifier.notifyAutonomousStrategySwitch(
             this.activeUserId,
             recommended.name,
@@ -1060,6 +1135,55 @@ export class BotEngine {
       signal.takeProfitPx &&
       signal.sz
     ) {
+      // 0. Adaptive Self-Filter on proven losing pairs or strategy+regime combos (>=10 real trades)
+      if (selfAdaptActive && performanceBreakdown) {
+        const entryRegimeCheck = strategyEngine.getActiveRegime(instId);
+        const existingBlocks = await upstash.getAdaptiveBlocks(this.mode);
+        const adaptGuard = evaluateAdaptiveEntryGuard({
+          breakdown: performanceBreakdown,
+          instId,
+          strategyId: this.config.activeStrategyId,
+          regime: entryRegimeCheck,
+          blocks: existingBlocks,
+        });
+
+        if (
+          adaptGuard.newlyTriggered.length > 0 ||
+          adaptGuard.updatedBlocks.length !== existingBlocks.length
+        ) {
+          await upstash.saveAdaptiveBlocks(this.mode, adaptGuard.updatedBlocks);
+        }
+
+        for (const blk of adaptGuard.newlyTriggered) {
+          await this.log('RISK', 'SelfAdaptation', blk.reason);
+          await this.recordAudit(
+            this.activeUserId,
+            this.activeUserEmail,
+            'ADAPTIVE_BLOCK_TRIGGERED',
+            blk.reason
+          );
+          await upstash.pushSelfAdaptationEvent(this.mode, {
+            id: `SAE-${Date.now().toString(36).toUpperCase()}`,
+            ts: Date.now(),
+            mode: this.mode,
+            type: 'block',
+            summary: blk.reason,
+          });
+          await telegramNotifier.notifyAdaptiveBlockTriggered({
+            userId: this.activeUserId,
+            mode: this.mode,
+            reason: blk.reason,
+          });
+        }
+
+        if (!adaptGuard.allowed) {
+          return {
+            executed: false,
+            message: adaptGuard.reason || 'Entrada pausada por filtro adaptativo.',
+          };
+        }
+      }
+
       // 1. Validate Multi-Pair Risk (Max Open Positions, Sector Cap, Pearson Correlation <= 0.8)
       const multiPairCheck = riskManager.validateMultiPairEntry({
         candidateInstId: instId,
@@ -1804,6 +1928,20 @@ export class BotEngine {
         };
       }
       sanitizedPartial.strategySwitchMode = partial.strategySwitchMode;
+    }
+    if (partial.selfAdaptationMode !== undefined) {
+      if (
+        partial.selfAdaptationMode !== 'off' &&
+        partial.selfAdaptationMode !== 'demo_only' &&
+        partial.selfAdaptationMode !== 'demo_and_live'
+      ) {
+        return {
+          ok: false,
+          config: this.config,
+          message: 'selfAdaptationMode debe ser off, demo_only o demo_and_live.',
+        };
+      }
+      sanitizedPartial.selfAdaptationMode = partial.selfAdaptationMode;
     }
 
     // Guardamos en Upstash y actualizamos la memoria local
@@ -2654,17 +2792,99 @@ export class BotEngine {
       skipProposalCreation: true,
     });
 
-    const passesQualityGate =
+    const openCount = positionManager.getOpenPositions().length;
+    const autoEval = evaluateBoundedWalkForwardAutoApply({
+      config: this.config,
+      mode: this.mode,
+      openPositionsCount: openCount,
+      report,
+    });
+
+    const passesProposalGate =
       report.verdict === 'PASA' &&
       report.outOfSampleMetrics.profitFactor >= 1.1 &&
       report.outOfSampleMetrics.totalTrades >= 8;
 
     let proposalCreated = false;
     let proposalId: string | undefined;
+    let autoApplied = false;
     let notified = false;
     let note = '';
 
-    if (passesQualityGate) {
+    if (autoEval.shouldAutoApply && autoEval.boundedParams) {
+      const prevParams = {
+        emaFast: this.config.emaFast,
+        emaSlow: this.config.emaSlow,
+        stopLossPercent: this.config.stopLossPercent,
+        takeProfitPercent: this.config.takeProfitPercent,
+      };
+      const bounded = autoEval.boundedParams;
+      proposalId = `WFW-${nowMs.toString(36).toUpperCase()}`;
+
+      const checkpoint: CalibrationRollbackCheckpoint = {
+        checkpointId: `CHK-${nowMs.toString(36).toUpperCase()}`,
+        mode: this.mode,
+        appliedAt: nowMs,
+        sourceProposalId: proposalId,
+        previousParams: prevParams,
+        appliedParams: bounded,
+        status: 'monitoring',
+        evaluatedTrades: 0,
+      };
+      await upstash.saveCalibrationCheckpoint(this.mode, checkpoint);
+
+      const appliedProposal: StrategyProposal = {
+        ...report.proposal,
+        id: proposalId,
+        status: 'approved',
+        proposedParams: bounded,
+        reason: `🤖 Auto-Calibración Walk-Forward (${report.instId} ${report.timeframe}, ${this.mode.toUpperCase()}): OOS/IS=${report.efficiencyRatioPercent}%, PF OOS=${report.outOfSampleMetrics.profitFactor.toFixed(
+          2
+        )}, Retorno OOS=+${report.outOfSampleMetrics.netPnlPercent.toFixed(
+          2
+        )}%. Aplicada con límites acotados y monitoreo de rollback.`,
+      };
+      await upstash.addProposal(this.activeUserId, appliedProposal);
+      proposalCreated = true;
+
+      await this.updateStrategyConfig(
+        this.activeUserId,
+        this.activeUserEmail,
+        bounded,
+        `Auto-Calibración Walk-Forward (${proposalId})`
+      );
+      autoApplied = true;
+
+      const summary = `Auto-calibrado ${proposalId} (${this.mode.toUpperCase()}): EMA ${prevParams.emaFast}/${prevParams.emaSlow}→${bounded.emaFast}/${bounded.emaSlow}, SL ${prevParams.stopLossPercent}%→${bounded.stopLossPercent}%, TP ${prevParams.takeProfitPercent}%→${bounded.takeProfitPercent}% (PF OOS=${report.outOfSampleMetrics.profitFactor.toFixed(2)}).`;
+      await this.recordAudit(
+        this.activeUserId,
+        this.activeUserEmail,
+        'AUTO_CALIBRATION_APPLIED',
+        summary
+      );
+      await upstash.pushSelfAdaptationEvent(this.mode, {
+        id: `SAE-${nowMs.toString(36).toUpperCase()}`,
+        ts: nowMs,
+        mode: this.mode,
+        type: 'auto_calibration',
+        summary,
+      });
+
+      const tg = await telegramNotifier.notifyAutoCalibrationApplied({
+        userId: this.activeUserId,
+        mode: this.mode,
+        instId: report.instId,
+        timeframe: report.timeframe,
+        efficiencyRatioPercent: report.efficiencyRatioPercent,
+        oosProfitFactor: report.outOfSampleMetrics.profitFactor,
+        oosNetPnlPercent: report.outOfSampleMetrics.netPnlPercent,
+        prevParams,
+        nextParams: bounded,
+        proposalId,
+      });
+      notified = tg.sent;
+      note = summary;
+    } else if (passesProposalGate) {
       // Clamp proposed SL/TP to safe bounds (never exceed 4% SL or 8% TP)
       const safeBestParams = {
         emaFast: report.bestParams.emaFast,
@@ -2673,6 +2893,7 @@ export class BotEngine {
         takeProfitPercent: Math.min(8, Math.max(1, report.bestParams.takeProfitPercent)),
       };
       proposalId = `WFW-${nowMs.toString(36).toUpperCase()}`;
+      const skipSuffix = autoEval.skipReason ? ` (${autoEval.skipReason})` : '';
       const pendingProposal: StrategyProposal = {
         ...report.proposal,
         id: proposalId,
@@ -2682,7 +2903,7 @@ export class BotEngine {
           2
         )}, Retorno OOS=${report.outOfSampleMetrics.netPnlPercent >= 0 ? '+' : ''}${report.outOfSampleMetrics.netPnlPercent.toFixed(
           2
-        )}%. Pendiente de aprobación.`,
+        )}%. Pendiente de aprobación${skipSuffix}.`,
       };
       await upstash.addProposal(this.activeUserId, pendingProposal);
       proposalCreated = true;
@@ -2699,7 +2920,7 @@ export class BotEngine {
         proposalId,
       });
       notified = tg.sent;
-      note = `Propuesta ${proposalId} creada (OOS PF=${report.outOfSampleMetrics.profitFactor.toFixed(2)}, ${report.outOfSampleMetrics.totalTrades} trades).`;
+      note = `Propuesta ${proposalId} creada (OOS PF=${report.outOfSampleMetrics.profitFactor.toFixed(2)}, ${report.outOfSampleMetrics.totalTrades} trades)${skipSuffix}.`;
     } else {
       note = `Sin propuesta: Veredicto=${report.verdict}, PF OOS=${report.outOfSampleMetrics.profitFactor.toFixed(
         2
@@ -2724,6 +2945,7 @@ export class BotEngine {
       bestParams: report.bestParams,
       proposalCreated,
       proposalId,
+      autoApplied,
       notified,
       note,
     };
@@ -2743,6 +2965,105 @@ export class BotEngine {
       result: entry,
       history,
     };
+  }
+
+  public async checkAndRunCalibrationRollback(): Promise<void> {
+    if (positionManager.getOpenPositions().length > 0) return;
+    const checkpoint = await upstash.getCalibrationCheckpoint(this.mode);
+    if (!checkpoint || checkpoint.status !== 'monitoring') return;
+
+    const orders = await upstash.getRecentOrders(300, true);
+    const evalRes = evaluateCalibrationRollback({
+      checkpoint,
+      orders,
+      mode: this.mode,
+    });
+
+    if (evalRes.action === 'rollback') {
+      await upstash.saveCalibrationCheckpoint(this.mode, evalRes.updatedCheckpoint);
+      await this.updateStrategyConfig(
+        this.activeUserId,
+        this.activeUserEmail,
+        checkpoint.previousParams,
+        `Reversión automática (${checkpoint.sourceProposalId})`
+      );
+      const reason = evalRes.reason || 'Reversión automática ejecutada por deterioro de rendimiento.';
+      await this.recordAudit(
+        this.activeUserId,
+        this.activeUserEmail,
+        'AUTO_CALIBRATION_ROLLBACK',
+        reason
+      );
+      await this.log('WARN', 'SelfAdaptation', reason);
+      await upstash.pushSelfAdaptationEvent(this.mode, {
+        id: `SAE-${Date.now().toString(36).toUpperCase()}`,
+        ts: Date.now(),
+        mode: this.mode,
+        type: 'rollback',
+        summary: reason,
+      });
+      await telegramNotifier.notifyAutoCalibrationRollback({
+        userId: this.activeUserId,
+        mode: this.mode,
+        reason,
+      });
+    } else if (evalRes.action === 'confirm') {
+      await upstash.saveCalibrationCheckpoint(this.mode, evalRes.updatedCheckpoint);
+      const msg = evalRes.reason || `Calibración ${checkpoint.sourceProposalId} confirmada.`;
+      await this.log('INFO', 'SelfAdaptation', msg);
+      await upstash.pushSelfAdaptationEvent(this.mode, {
+        id: `SAE-${Date.now().toString(36).toUpperCase()}`,
+        ts: Date.now(),
+        mode: this.mode,
+        type: 'auto_calibration',
+        summary: msg,
+      });
+    } else if (evalRes.updatedCheckpoint.evaluatedTrades !== checkpoint.evaluatedTrades) {
+      await upstash.saveCalibrationCheckpoint(this.mode, evalRes.updatedCheckpoint);
+    }
+  }
+
+  public async getSelfAdaptationStatus(): Promise<SelfAdaptationStatus> {
+    const [blocks, checkpoint, recentEvents] = await Promise.all([
+      upstash.getAdaptiveBlocks(this.mode),
+      upstash.getCalibrationCheckpoint(this.mode),
+      upstash.getSelfAdaptationEvents(this.mode),
+    ]);
+    const now = Date.now();
+    return {
+      mode: this.mode,
+      configuredMode: getEffectiveSelfAdaptationMode(this.config),
+      activeInCurrentMode: isSelfAdaptationActive(this.config, this.mode),
+      minTradesForHistoryRules: MIN_TRADES_FOR_HISTORY_RULES,
+      activeBlocks: blocks.filter((b) => b.blockedUntil > now),
+      checkpoint,
+      recentEvents,
+    };
+  }
+
+  public async clearAdaptiveBlock(
+    userId: string,
+    userEmail: string,
+    blockKey: string
+  ): Promise<SelfAdaptationStatus> {
+    const blocks = await upstash.getAdaptiveBlocks(this.mode);
+    const nextBlocks =
+      blockKey === 'ALL' ? [] : blocks.filter((b) => b.key !== blockKey);
+    await upstash.saveAdaptiveBlocks(this.mode, nextBlocks);
+    const summary =
+      blockKey === 'ALL'
+        ? `Desbloqueo manual completo de filtros adaptativos (${this.mode.toUpperCase()}) por ${userEmail}.`
+        : `Desbloqueo manual de ${blockKey} (${this.mode.toUpperCase()}) por ${userEmail}.`;
+    await this.log('INFO', 'SelfAdaptation', summary);
+    await upstash.pushSelfAdaptationEvent(this.mode, {
+      id: `SAE-${Date.now().toString(36).toUpperCase()}`,
+      ts: Date.now(),
+      mode: this.mode,
+      type: 'unblock',
+      summary,
+    });
+    this.broadcastSnapshot();
+    return this.getSelfAdaptationStatus();
   }
 
   /**
@@ -3185,11 +3506,12 @@ export class BotEngine {
 
     const openPositions = positionManager.getOpenPositions();
     const balance = await okxRest.getAccountBalance(this.activeUserId, this.mode, openPositions, fresh);
-    const [status, recentLogs, mergedOrders, dailyStats] = await Promise.all([
+    const [status, recentLogs, mergedOrders, dailyStats, selfAdaptationStatus] = await Promise.all([
       this.getStatusSnapshot(balance, this.activeUserId),
       upstash.getRecentLogs(60),
       okxRest.getOrdersHistory(this.activeUserId, this.mode, fresh),
       upstash.getDailyStats(undefined, fresh),
+      this.getSelfAdaptationStatus(),
     ]);
     const cumulativeStats = await upstash.syncCumulativeStats(this.mode, mergedOrders, fresh);
     const performanceBreakdown = computeTradePerformanceBreakdown(mergedOrders, this.mode);
@@ -3203,6 +3525,7 @@ export class BotEngine {
       dailyStats,
       cumulativeStats,
       performanceBreakdown,
+      selfAdaptationStatus,
       recentLogs,
       recentOrders,
     };

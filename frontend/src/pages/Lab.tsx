@@ -15,6 +15,7 @@ import {
 import {
   FullBotSnapshot,
   RiskProfile,
+  SelfAdaptationStatus,
   StrategyProposal,
   WatchlistReviewReport,
   WeeklyHealthCheckResult,
@@ -1304,16 +1305,137 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
         )}
       </div>
 
-      {/* Weekly Walk-Forward Auto-Calibration (Proposal-Only) */}
+      {/* Self-Adaptation Status, Active 7d Blocks & Rollback Monitor */}
+      {(() => {
+        const adapt: SelfAdaptationStatus | undefined = snapshot.selfAdaptationStatus;
+        if (!adapt) return null;
+        return (
+          <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 min-w-0 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-800">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                  <Activity className="h-4 w-4 text-sky-400" />
+                  Auto-Adaptación Estadística ({adapt.mode.toUpperCase()})
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Mínimo {adapt.minTradesForHistoryRules} trades reales por par/combinación antes de bloquear o rotar estrategia. Ajustes en Ajustes → Operación → Parámetros Avanzados.
+                </p>
+              </div>
+              <span
+                className={`px-2.5 py-1 text-xs font-mono font-bold rounded border self-start sm:self-auto ${
+                  adapt.activeInCurrentMode
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                    : 'bg-slate-800 text-slate-300 border-slate-700'
+                }`}
+              >
+                {adapt.activeInCurrentMode ? 'ACTIVA EN ESTE MODO' : 'SOLO PROPUESTAS / INACTIVA'}
+              </span>
+            </div>
+
+            {adapt.checkpoint && (
+              <div className="rounded border border-slate-800 bg-[#0B0F17] p-3 text-xs space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-200">
+                    Monitoreo Post-Calibración ({adapt.checkpoint.sourceProposalId})
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 text-[11px] font-mono font-semibold rounded ${
+                      adapt.checkpoint.status === 'monitoring'
+                        ? 'bg-sky-500/20 text-sky-300'
+                        : adapt.checkpoint.status === 'confirmed'
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-amber-500/20 text-amber-300'
+                    }`}
+                  >
+                    {adapt.checkpoint.status === 'monitoring'
+                      ? `Monitoreando (${adapt.checkpoint.evaluatedTrades} trades)`
+                      : adapt.checkpoint.status === 'confirmed'
+                      ? 'Confirmada'
+                      : 'Revertida automáticamente'}
+                  </span>
+                </div>
+                <div className="text-[11px] font-mono text-slate-400">
+                  EMA {adapt.checkpoint.previousParams.emaFast}/{adapt.checkpoint.previousParams.emaSlow} →{' '}
+                  {adapt.checkpoint.appliedParams.emaFast}/{adapt.checkpoint.appliedParams.emaSlow} · SL{' '}
+                  {adapt.checkpoint.previousParams.stopLossPercent}% →{' '}
+                  {adapt.checkpoint.appliedParams.stopLossPercent}% · TP{' '}
+                  {adapt.checkpoint.previousParams.takeProfitPercent}% →{' '}
+                  {adapt.checkpoint.appliedParams.takeProfitPercent}%
+                  {typeof adapt.checkpoint.postProfitFactor === 'number' &&
+                    ` · PF real: ${adapt.checkpoint.postProfitFactor.toFixed(2)}`}
+                </div>
+                {adapt.checkpoint.note && (
+                  <div className="text-[11px] text-slate-300">{adapt.checkpoint.note}</div>
+                )}
+              </div>
+            )}
+
+            {adapt.activeBlocks.length > 0 ? (
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-amber-300">
+                  Pausas Temporales Activas (7 días por rendimiento negativo ≥ {adapt.minTradesForHistoryRules} trades):
+                </div>
+                <div className="space-y-1.5">
+                  {adapt.activeBlocks.map((blk) => (
+                    <div
+                      key={blk.key}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-500/30 bg-amber-950/20 px-3 py-2 text-xs"
+                    >
+                      <div className="text-slate-200">
+                        <span className="font-mono font-semibold text-amber-300">{blk.label}</span>
+                        <span className="text-slate-400 ml-2 text-[11px]">
+                          PF {blk.profitFactorAtBlock.toFixed(2)} · {blk.netPnlAtBlock.toFixed(2)} USDT · vence{' '}
+                          {new Date(blk.blockedUntil).toLocaleDateString()}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await botApi.clearAdaptiveBlock(blk.key);
+                          await onRefresh();
+                        }}
+                        className="px-2.5 py-1 text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 rounded border border-slate-700"
+                      >
+                        Desbloquear
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="text-xs text-slate-400">
+                Sin pares ni combinaciones pausadas actualmente.
+              </div>
+            )}
+
+            {adapt.recentEvents.length > 0 && (
+              <div className="pt-2 border-t border-slate-800 space-y-1">
+                <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wide">
+                  Últimos eventos de auto-adaptación
+                </div>
+                {adapt.recentEvents.slice(0, 4).map((ev) => (
+                  <div key={ev.id} className="text-[11px] text-slate-300 font-mono">
+                    <span className="text-slate-500">{new Date(ev.ts).toLocaleString()}</span> · {ev.summary}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Weekly Walk-Forward Auto-Calibration */}
       <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 min-w-0">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-800">
           <div>
             <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
               <GitCompare className="h-4 w-4 text-emerald-400" />
-              Walk-Forward Semanal (Domingos 9:00 PM Colombia · Solo Propuestas)
+              Walk-Forward Semanal (Domingos 9:00 PM Colombia)
             </h3>
             <p className="text-xs text-slate-400">
-              Valida parámetros fuera de muestra. Nunca aplica cambios sin tu aprobación.{' '}
+              {snapshot.selfAdaptationStatus?.activeInCurrentMode
+                ? `Auto-aplicación acotada ACTIVA en ${snapshot.status.mode.toUpperCase()} (si PF OOS ≥ 1.20, ≥ 10 trades y sin posiciones abiertas, con rollback automático).`
+                : 'Valida parámetros fuera de muestra. En este modo crea propuestas pendientes de aprobación.'}{' '}
               {lastWeeklyWfIso
                 ? `Última ejecución: ${new Date(lastWeeklyWfIso).toLocaleString()}`
                 : 'Aún sin ejecuciones registradas.'}
@@ -1382,7 +1504,11 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
                       </span>
                     </td>
                     <td className="py-2.5 pl-3 text-slate-300 font-sans">
-                      {wf.proposalCreated && wf.proposalId ? (
+                      {wf.autoApplied && wf.proposalId ? (
+                        <span className="text-emerald-400 font-mono">
+                          Auto-aplicada: {wf.proposalId}
+                        </span>
+                      ) : wf.proposalCreated && wf.proposalId ? (
                         <span className="text-amber-300 font-mono">
                           Pendiente: {wf.proposalId}
                         </span>

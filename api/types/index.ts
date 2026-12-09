@@ -17,6 +17,8 @@ export type MarketRegime = 'TRENDING_UP' | 'TRENDING_DOWN' | 'RANGING' | 'HIGH_V
 
 export type StrategySwitchMode = 'auto' | 'propose' | 'off';
 
+export type SelfAdaptationMode = 'off' | 'demo_only' | 'demo_and_live';
+
 export type Sector = 'L1' | 'DeFi' | 'Memes' | 'Infra' | 'L2';
 
 export interface OkxAccountConfig {
@@ -68,6 +70,7 @@ export interface StrategyConfig {
   minEmaDistancePercent?: number;
   autoAdjustRiskProfile?: boolean;
   strategySwitchMode?: StrategySwitchMode;
+  selfAdaptationMode?: SelfAdaptationMode;
   enableMultiTimeframeFilter: boolean;
   enableFundingRateFilter: boolean;
   maxAdverseFundingRate: number; // e.g. 0.0005 (0.05% per 8h)
@@ -201,6 +204,9 @@ export interface AuditEntry {
     | 'AUTONOMOUS_STRATEGY_SWITCH'
     | 'STRATEGY_SWITCH_PROPOSED'
     | 'WEEKLY_WALK_FORWARD'
+    | 'AUTO_CALIBRATION_APPLIED'
+    | 'AUTO_CALIBRATION_ROLLBACK'
+    | 'ADAPTIVE_BLOCK_TRIGGERED'
     | 'SHUTDOWN'
     | 'STARTUP_RECONCILIATION';
   details: string;
@@ -478,6 +484,66 @@ export interface WeeklyWalkForwardResult {
   };
   proposalCreated: boolean;
   proposalId?: string;
+  autoApplied?: boolean;
   notified: boolean;
   note: string;
 }
+
+export interface AdaptiveBlockEntry {
+  key: string; // e.g. 'pair:DOGE-USDT-SWAP' or 'combo:ema_rsi::RANGING'
+  scope: 'pair' | 'strategy_regime';
+  label: string;
+  instId?: string;
+  strategyId?: string;
+  regime?: MarketRegime;
+  triggeredAt: number;
+  blockedUntil: number;
+  tradesEvaluatedAtBlock: number;
+  profitFactorAtBlock: number;
+  netPnlAtBlock: number;
+  reason: string;
+}
+
+export interface CalibrationRollbackCheckpoint {
+  checkpointId: string;
+  mode: TradingMode;
+  appliedAt: number;
+  sourceProposalId: string;
+  previousParams: {
+    emaFast: number;
+    emaSlow: number;
+    stopLossPercent: number;
+    takeProfitPercent: number;
+  };
+  appliedParams: {
+    emaFast: number;
+    emaSlow: number;
+    stopLossPercent: number;
+    takeProfitPercent: number;
+  };
+  status: 'monitoring' | 'confirmed' | 'rolled_back';
+  evaluatedTrades: number;
+  postProfitFactor?: number;
+  postNetPnlUsdt?: number;
+  resolvedAt?: number;
+  note?: string;
+}
+
+export interface SelfAdaptationEvent {
+  id: string;
+  ts: number;
+  mode: TradingMode;
+  type: 'strategy_switch' | 'auto_calibration' | 'rollback' | 'block' | 'unblock';
+  summary: string;
+}
+
+export interface SelfAdaptationStatus {
+  mode: TradingMode;
+  configuredMode: SelfAdaptationMode;
+  activeInCurrentMode: boolean;
+  minTradesForHistoryRules: number;
+  activeBlocks: AdaptiveBlockEntry[];
+  checkpoint: CalibrationRollbackCheckpoint | null;
+  recentEvents: SelfAdaptationEvent[];
+}
+

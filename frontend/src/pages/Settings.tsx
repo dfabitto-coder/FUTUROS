@@ -376,6 +376,7 @@ export const SettingsPage: React.FC<Props> = ({
         minVolumeUsdt: minVolume,
         minEmaDistancePercent: minEmaDist,
         strategySwitchMode: riskForm.strategySwitchMode || 'propose',
+        selfAdaptationMode: riskForm.selfAdaptationMode || 'demo_only',
       });
       setRiskForm(res.config);
       onConfigApplied?.(res.config);
@@ -807,7 +808,32 @@ export const SettingsPage: React.FC<Props> = ({
                     <option value="off">Desactivado (estrategia fija)</option>
                   </select>
                 </div>
+
+                <div>
+                  <label className="block text-slate-400 mb-1">Auto-Adaptación Estadística</label>
+                  <select
+                    aria-label="Auto-Adaptación Estadística"
+                    value={riskForm.selfAdaptationMode || 'demo_only'}
+                    onChange={(e) =>
+                      setRiskForm({
+                        ...riskForm,
+                        selfAdaptationMode: e.target.value as StrategyConfig['selfAdaptationMode'],
+                      })
+                    }
+                    className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
+                  >
+                    <option value="demo_only">Activa solo en DEMO (recomendado)</option>
+                    <option value="off">Desactivada (solo propuestas manuales)</option>
+                    <option value="demo_and_live">Activa en DEMO y REAL</option>
+                  </select>
+                </div>
               </div>
+
+              {riskForm.selfAdaptationMode === 'demo_and_live' && (
+                <div className="rounded border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-200">
+                  En DEMO y REAL, el bot ajustará estrategia, pausará pares/combos con ≥10 trades perdedores y aplicará Walk-Forward semanal acotado (con reversión automática) también en dinero real.
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <p className="text-[11px] text-slate-400">
