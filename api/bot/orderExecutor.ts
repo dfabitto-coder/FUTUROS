@@ -1,5 +1,12 @@
 import crypto from 'crypto';
-import { MarginMode, OrderRecord, TradingMode } from '../types/index.js';
+import {
+  MarginMode,
+  MarketRegime,
+  OrderRecord,
+  RiskProfile,
+  TradeEntryContext,
+  TradingMode,
+} from '../types/index.js';
 import { okxRest } from '../services/okxRest.js';
 import { upstash } from '../services/upstashClient.js';
 
@@ -60,6 +67,10 @@ export class OrderExecutor {
     strategyId: string;
     reason: string;
     candleTs: number;
+    marketRegime?: MarketRegime;
+    riskProfile?: RiskProfile;
+    timeframe?: string;
+    entryContext?: TradeEntryContext;
   }): Promise<{ ok: boolean; order?: OrderRecord; error?: string; alreadyProcessedOnCandle?: boolean }> {
     const clOrdId = this.generateClOrdId(params.instId, params.side, params.candleTs);
     const orderSide: 'buy' | 'sell' = params.side === 'long' ? 'buy' : 'sell';
@@ -133,8 +144,15 @@ export class OrderExecutor {
     if (res.ok && res.order && res.order.state === 'filled') {
       this.consecutiveErrors = 0;
       this.recordOrderTimestamp();
-      await upstash.pushOrder(res.order);
-      return { ok: true, order: res.order };
+      const enrichedOrder: OrderRecord = {
+        ...res.order,
+        marketRegime: params.marketRegime ?? res.order.marketRegime,
+        riskProfile: params.riskProfile ?? res.order.riskProfile,
+        timeframe: params.timeframe ?? res.order.timeframe,
+        entryContext: params.entryContext ?? res.order.entryContext,
+      };
+      await upstash.pushOrder(enrichedOrder);
+      return { ok: true, order: enrichedOrder };
     }
 
     if (res.alreadyProcessedOnCandle) {

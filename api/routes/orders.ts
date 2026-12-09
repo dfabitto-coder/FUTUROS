@@ -3,6 +3,7 @@ import { AuthenticatedRequest, createRateLimiter, requireAuth } from '../auth/au
 import { okxRest } from '../services/okxRest.js';
 import { botEngine } from '../bot/botEngine.js';
 import { positionManager } from '../bot/positionManager.js';
+import { computeTradePerformanceBreakdown } from '../bot/performanceAnalytics.js';
 import { upstash } from '../services/upstashClient.js';
 
 export const ordersRouter = Router();
@@ -11,15 +12,18 @@ const orderLimiter = createRateLimiter(15, 60_000);
 ordersRouter.use(requireAuth);
 
 ordersRouter.get('/', async (req: AuthenticatedRequest, res: Response) => {
+  const mode = botEngine.getMode();
   const [orders, dailyStats, openPositions] = await Promise.all([
-    okxRest.getOrdersHistory(req.user!.userId, botEngine.getMode()),
+    okxRest.getOrdersHistory(req.user!.userId, mode),
     upstash.getDailyStats(),
     Promise.resolve(positionManager.getOpenPositions()),
   ]);
+  const performanceBreakdown = computeTradePerformanceBreakdown(orders, mode);
   res.json({
     orders,
     dailyStats,
     openPositions,
+    performanceBreakdown,
   });
 });
 

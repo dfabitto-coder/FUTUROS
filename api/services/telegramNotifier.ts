@@ -114,6 +114,61 @@ export class TelegramNotifierService {
     );
   }
 
+  public async notifyStrategySwitchProposal(
+    userId: string,
+    instId: string,
+    strategyName: string,
+    regime: string,
+    proposalId: string
+  ): Promise<{ sent: boolean; reason?: string }> {
+    const message =
+      `💡 <b>Propuesta de Cambio de Estrategia (Requiere Aprobación)</b>\n` +
+      `Par guía: <b>${instId}</b> · Régimen: <b>${regime}</b>\n` +
+      `Estrategia sugerida: <b>${strategyName}</b>\n` +
+      `ID: <code>${proposalId}</code>\n` +
+      `<i>No se aplicó automáticamente. Apruébala o recházala en Avanzado → Laboratorio.</i>`;
+    return this.notify(
+      userId,
+      'strategyRecommendation',
+      'Propuesta de Estrategia',
+      message,
+      message
+    );
+  }
+
+  public async notifyWeeklyWalkForwardProposal(params: {
+    userId: string;
+    instId: string;
+    timeframe: string;
+    efficiencyRatioPercent: number;
+    oosProfitFactor: number;
+    oosNetPnlPercent: number;
+    oosMaxDrawdownPercent: number;
+    bestParams: {
+      emaFast: number;
+      emaSlow: number;
+      stopLossPercent: number;
+      takeProfitPercent: number;
+    };
+    proposalId: string;
+  }): Promise<{ sent: boolean; reason?: string }> {
+    const sign = params.oosNetPnlPercent >= 0 ? '+' : '';
+    const message =
+      `🧪 <b>Walk-Forward Semanal APROBADO (Pendiente de tu firma)</b>\n` +
+      `Par: <b>${params.instId}</b> (${params.timeframe}) · ID: <code>${params.proposalId}</code>\n` +
+      `Eficiencia OOS/IS: <b>${params.efficiencyRatioPercent}%</b>\n` +
+      `Métricas OOS: PF <b>${params.oosProfitFactor.toFixed(2)}</b> | Retorno <b>${sign}${params.oosNetPnlPercent.toFixed(2)}%</b> | DD -${params.oosMaxDrawdownPercent.toFixed(2)}%\n` +
+      `Parámetros propuestos: EMA ${params.bestParams.emaFast}/${params.bestParams.emaSlow} · SL ${params.bestParams.stopLossPercent}% · TP ${params.bestParams.takeProfitPercent}%\n` +
+      `<i>No se aplicó automáticamente. Apruébalo en Avanzado → Laboratorio.</i>`;
+    return this.notify(
+      params.userId,
+      'strategyRecommendation',
+      'Walk-Forward Semanal',
+      message,
+      message
+    );
+  }
+
   /**
    * Mandatory Notification: Risk Profile Change
    * Exact required text: "📊 FUTUROS - ⚙️ Perfil de riesgo cambiado a [Perfil]"

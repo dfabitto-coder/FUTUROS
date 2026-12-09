@@ -12,6 +12,8 @@ import {
   RiskProfile,
   Sector,
   StrategyConfig,
+  StrategyProposal,
+  TradeEntryContext,
   TradingMode,
   WatchlistPairReview,
   WatchlistPairStatus,
@@ -19,6 +21,7 @@ import {
   WatchlistReviewReport,
   WeeklyHealthCheckProfileMetrics,
   WeeklyHealthCheckResult,
+  WeeklyWalkForwardResult,
 } from '../types/index.js';
 import {
   DEFAULT_STRATEGY_CONFIG,
@@ -38,6 +41,8 @@ import {
   calculateRSI,
 } from '../strategy/indicators.js';
 import { detectMarketRegime } from '../strategy/regimeDetector.js';
+import { runWalkForwardValidation } from '../backtest/walkForward.js';
+import { computeTradePerformanceBreakdown } from './performanceAnalytics.js';
 import { positionManager } from './positionManager.js';
 import { strategyEngine } from './strategyEngine.js';
 import { orderExecutor } from './orderExecutor.js';
@@ -78,6 +83,7 @@ export class BotEngine {
   private healthCheckCandleCache: Map<string, { ts: number; candles: Candle[] }> = new Map();
   private lastWatchlistReviewTs: number | null = null;
   private watchlistReviewCandleCache: Map<string, { ts: number; candles: Candle[] }> = new Map();
+  private lastWeeklyWalkForwardTs: number | null = null;
   private balanceRetryTimer: NodeJS.Timeout | null = null;
   private lastBalanceFallbackLogTs = 0;
   private isShuttingDown = false;
@@ -332,6 +338,17 @@ export class BotEngine {
       await this.weeklyWatchlistReview(false);
     } catch (err) {
       await this.log('WARN', 'WatchlistReview', `Error en revisión semanal de watchlist: ${(err as Error).message}`);
+    }
+
+    // 1.8 Weekly Walk-Forward Calibration (Sundays 9:00 PM Colombia or every 7 days; creates pending proposal ONLY if PASA)
+    try {
+      await this.weeklyWalkForwardCalibration(false);
+    } catch (err) {
+      await this.log(
+        'WARN',
+        'WeeklyWalkForward',
+        `Error en calibración Walk-Forward semanal: ${(err as Error).message}`
+      );
     }
 
     let traded = false;
@@ -636,6 +653,7 @@ export class BotEngine {
               : 'Stop-Loss ejecutado en OKX'
             : 'Cierre manual o externo en OKX';
 
+          const closedAt = okxClose.closedAt || Date.now();
           const closeOrder: OrderRecord = {
             ordId: okxClose.ordId || `CLOSE-${Date.now().toString(36).toUpperCase()}`,
             clOrdId: expectedCloseClOrdId,
@@ -645,14 +663,21 @@ export class BotEngine {
             ordType: 'market',
             sz: local.sz,
             px: exitPx,
+            entryPx: local.avgPx,
             state: 'filled',
             pnl: pnlUsdt,
             pnlPercent,
             fee: roundTripFee,
+            netPnlAfterFees: pnlUsdt,
+            durationMs: Math.max(0, closedAt - local.openedAt),
+            marketRegime: local.entryContext?.regime,
+            riskProfile: local.entryContext?.riskProfile,
+            timeframe: local.entryContext?.timeframe,
+            entryContext: local.entryContext,
             reason: closeReason,
             mode: local.mode,
             strategyId: local.strategyId,
-            createdAt: okxClose.closedAt || Date.now(),
+            createdAt: closedAt,
           };
 
           await upstash.pushOrder(closeOrder);
@@ -902,10 +927,11 @@ export class BotEngine {
     }
     const openPosForPair = positionManager.getPositionByInstId(instId) || null;
 
-    // Autonomous Regime-Based Strategy Adaptation when no positions are open.
-    // Evaluated ONLY on the active benchmark pair (activeInstId) with a 15-minute cooldown
-    // so that 6 watchlist pairs closing their 5m candle at the same second do not fight each other and spam Telegram.
+    // Regime-Based Strategy Adaptation when no positions are open.
+    // Respects config.strategySwitchMode: 'propose' (default, requires approval), 'auto', or 'off'.
+    const switchMode = this.config.strategySwitchMode || 'propose';
     if (
+      switchMode !== 'off' &&
       instId === this.activeInstId &&
       positionManager.getOpenPositions().length === 0 &&
       Date.now() - this.lastStrategySwitchTs >= 15 * 60 * 1000
@@ -923,19 +949,71 @@ export class BotEngine {
       const recommended = regimeMap[detectedRegime];
       if (recommended && recommended.id !== this.config.activeStrategyId) {
         this.lastStrategySwitchTs = Date.now();
-        const autoPropId = `AUTO-${Date.now().toString(36).toUpperCase()}`;
-        await this.applyAutonomousStrategySwitch({
-          userId: this.activeUserId,
-          strategyId: recommended.id,
-          strategyName: recommended.name,
-          regime: detectedRegime,
-          proposalId: autoPropId,
-        });
-        await telegramNotifier.notifyAutonomousStrategySwitch(
-          this.activeUserId,
-          recommended.name,
-          detectedRegime
-        );
+        if (switchMode === 'auto') {
+          const autoPropId = `AUTO-${Date.now().toString(36).toUpperCase()}`;
+          await this.applyAutonomousStrategySwitch({
+            userId: this.activeUserId,
+            strategyId: recommended.id,
+            strategyName: recommended.name,
+            regime: detectedRegime,
+            proposalId: autoPropId,
+          });
+          await telegramNotifier.notifyAutonomousStrategySwitch(
+            this.activeUserId,
+            recommended.name,
+            detectedRegime
+          );
+        } else {
+          // Propose-only mode: avoid duplicate spam if a pending proposal already matches strategy+regime
+          const existingProposals = await upstash.getProposals(this.activeUserId);
+          const alreadyPendingOrRecent = existingProposals.some(
+            (p) =>
+              p.type === 'strategy_switch' &&
+              p.recommendedStrategyId === recommended.id &&
+              p.regime === detectedRegime &&
+              (p.status === 'pending' || Date.now() - p.createdAt < 6 * 3600_000)
+          );
+          if (!alreadyPendingOrRecent) {
+            const propId = `STRAT-${Date.now().toString(36).toUpperCase()}`;
+            const pendingProposal: StrategyProposal = {
+              id: propId,
+              type: 'strategy_switch',
+              createdAt: Date.now(),
+              status: 'pending',
+              instId,
+              timeframe: this.config.executionTimeframe || '5m',
+              regime: detectedRegime,
+              recommendedStrategyId: recommended.id,
+              proposedParams: {
+                activeStrategyId: recommended.id,
+              },
+              metrics: {
+                profitFactor: 0,
+                maxDrawdownPercent: 0,
+                sharpeRatio: 0,
+                winratePercent: 0,
+                totalTrades: 0,
+                netPnlPercent: 0,
+              },
+              reason: `💡 Régimen ${detectedRegime} detectado en ${instId}: se sugiere cambiar a ${recommended.name}. Requiere aprobación manual.`,
+            };
+            await upstash.addProposal(this.activeUserId, pendingProposal);
+            await this.recordAudit(
+              this.activeUserId,
+              this.activeUserEmail,
+              'STRATEGY_SWITCH_PROPOSED',
+              `Propuesta ${propId}: ${recommended.name} por régimen ${detectedRegime} en ${instId}`
+            );
+            await this.log('SIGNAL', 'MetaController', pendingProposal.reason);
+            await telegramNotifier.notifyStrategySwitchProposal(
+              this.activeUserId,
+              instId,
+              recommended.name,
+              detectedRegime,
+              propId
+            );
+          }
+        }
       }
     }
 
@@ -1024,6 +1102,25 @@ export class BotEngine {
         return { executed: false, message: guardCheck.reason || 'Rechazado por RiskGuard' };
       }
 
+      const entryRegime = strategyEngine.getActiveRegime(instId);
+      const emaSlowVal = signal.indicators?.emaSlowCurr || 0;
+      const emaFastVal = signal.indicators?.emaFastCurr || 0;
+      const emaDistancePercent =
+        emaSlowVal > 0 ? Number((Math.abs((emaFastVal - emaSlowVal) / emaSlowVal) * 100).toFixed(3)) : undefined;
+      const entryContext: TradeEntryContext = {
+        regime: entryRegime,
+        riskProfile: this.config.riskProfile || 'normal',
+        timeframe: this.config.executionTimeframe || '5m',
+        rsi: signal.indicators?.rsiCurr,
+        emaFast: emaFastVal || undefined,
+        emaSlow: emaSlowVal || undefined,
+        emaDistancePercent,
+        atrPercentile: signal.indicators?.atrPercentile,
+        fundingRate: signal.indicators?.fundingRate,
+        stopLossPercent: this.config.stopLossPercent,
+        takeProfitPercent: this.config.takeProfitPercent,
+      };
+
       // 3. Execute Order via Idempotent OrderExecutor (market order + tdMode + lotSz validation)
       const execRes = await orderExecutor.executeEntryOrder({
         userId: this.activeUserId,
@@ -1038,6 +1135,10 @@ export class BotEngine {
         strategyId: this.config.activeStrategyId,
         reason: signal.reason,
         candleTs,
+        marketRegime: entryRegime,
+        riskProfile: entryContext.riskProfile,
+        timeframe: entryContext.timeframe,
+        entryContext,
       });
 
       // ONLY add position if OKX confirmed state === "filled"
@@ -1054,6 +1155,7 @@ export class BotEngine {
           takeProfitPx: execRes.order.takeProfitPx || signal.takeProfitPx,
           mode: this.mode,
           strategyId: this.config.activeStrategyId,
+          entryContext,
         });
 
         await this.reconcilePositionsWithOkx(skipPersist);
@@ -1688,6 +1790,20 @@ export class BotEngine {
     }
     if (nextMinEmaDist !== undefined) {
       sanitizedPartial.minEmaDistancePercent = nextMinEmaDist;
+    }
+    if (partial.strategySwitchMode !== undefined) {
+      if (
+        partial.strategySwitchMode !== 'auto' &&
+        partial.strategySwitchMode !== 'propose' &&
+        partial.strategySwitchMode !== 'off'
+      ) {
+        return {
+          ok: false,
+          config: this.config,
+          message: 'strategySwitchMode debe ser auto, propose u off.',
+        };
+      }
+      sanitizedPartial.strategySwitchMode = partial.strategySwitchMode;
     }
 
     // Guardamos en Upstash y actualizamos la memoria local
@@ -2487,6 +2603,149 @@ export class BotEngine {
   }
 
   /**
+   * Weekly Walk-Forward Auto-Calibration (Proposal-Only):
+   * - Runs inside executeCronTick() on Sundays at 9:00 PM (Colombia UTC-5) OR after 7 days since last run.
+   * - Skips cleanly on Upstash quota-exceeded mode.
+   * - Uses at most 1,500 historical candles so it completes within serverless timeouts.
+   * - NEVER mutates live/demo config automatically. Only creates a pending proposal & notifies Telegram
+   *   when Out-Of-Sample verdict is 'PASA' with Profit Factor >= 1.1 and >= 8 OOS trades.
+   */
+  public async weeklyWalkForwardCalibration(force = false): Promise<{
+    skipped: boolean;
+    reason?: string;
+    result?: WeeklyWalkForwardResult;
+    history?: WeeklyWalkForwardResult[];
+  }> {
+    if (upstash.isQuotaExceeded()) {
+      return { skipped: true, reason: 'upstash_quota_exceeded' };
+    }
+
+    const nowMs = Date.now();
+    if (this.lastWeeklyWalkForwardTs === null) {
+      const lastRun = await upstash.getWeeklyWalkForwardLastRun();
+      this.lastWeeklyWalkForwardTs = lastRun.ts;
+    }
+
+    if (!force) {
+      // Colombia Time is UTC-5 year-round
+      const colombiaNow = new Date(nowMs - 5 * 60 * 60 * 1000);
+      const isSunday9Pm = colombiaNow.getUTCDay() === 0 && colombiaNow.getUTCHours() === 21;
+      const HOURS_20_MS = 20 * 60 * 60 * 1000;
+      const DAYS_7_MS = 7 * 24 * 60 * 60 * 1000;
+
+      const dueSundaySchedule =
+        isSunday9Pm &&
+        (this.lastWeeklyWalkForwardTs === 0 || nowMs - this.lastWeeklyWalkForwardTs >= HOURS_20_MS);
+      const dueSevenDays =
+        this.lastWeeklyWalkForwardTs > 0 && nowMs - this.lastWeeklyWalkForwardTs >= DAYS_7_MS;
+
+      if (!dueSundaySchedule && !dueSevenDays) {
+        return { skipped: true, reason: 'schedule_not_due' };
+      }
+    }
+
+    const targetInstId = this.activeInstId || 'BTC-USDT-SWAP';
+    const report = await runWalkForwardValidation({
+      userId: this.activeUserId,
+      instId: targetInstId,
+      baseConfig: this.config,
+      inSampleRatio: 0.7,
+      candlesCount: 1500,
+      skipProposalCreation: true,
+    });
+
+    const passesQualityGate =
+      report.verdict === 'PASA' &&
+      report.outOfSampleMetrics.profitFactor >= 1.1 &&
+      report.outOfSampleMetrics.totalTrades >= 8;
+
+    let proposalCreated = false;
+    let proposalId: string | undefined;
+    let notified = false;
+    let note = '';
+
+    if (passesQualityGate) {
+      // Clamp proposed SL/TP to safe bounds (never exceed 4% SL or 8% TP)
+      const safeBestParams = {
+        emaFast: report.bestParams.emaFast,
+        emaSlow: report.bestParams.emaSlow,
+        stopLossPercent: Math.min(4, Math.max(0.5, report.bestParams.stopLossPercent)),
+        takeProfitPercent: Math.min(8, Math.max(1, report.bestParams.takeProfitPercent)),
+      };
+      proposalId = `WFW-${nowMs.toString(36).toUpperCase()}`;
+      const pendingProposal: StrategyProposal = {
+        ...report.proposal,
+        id: proposalId,
+        status: 'pending',
+        proposedParams: safeBestParams,
+        reason: `🧪 Walk-Forward Semanal (${report.instId} ${report.timeframe}): OOS/IS=${report.efficiencyRatioPercent}%, PF OOS=${report.outOfSampleMetrics.profitFactor.toFixed(
+          2
+        )}, Retorno OOS=${report.outOfSampleMetrics.netPnlPercent >= 0 ? '+' : ''}${report.outOfSampleMetrics.netPnlPercent.toFixed(
+          2
+        )}%. Pendiente de aprobación.`,
+      };
+      await upstash.addProposal(this.activeUserId, pendingProposal);
+      proposalCreated = true;
+
+      const tg = await telegramNotifier.notifyWeeklyWalkForwardProposal({
+        userId: this.activeUserId,
+        instId: report.instId,
+        timeframe: report.timeframe,
+        efficiencyRatioPercent: report.efficiencyRatioPercent,
+        oosProfitFactor: report.outOfSampleMetrics.profitFactor,
+        oosNetPnlPercent: report.outOfSampleMetrics.netPnlPercent,
+        oosMaxDrawdownPercent: report.outOfSampleMetrics.maxDrawdownPercent,
+        bestParams: safeBestParams,
+        proposalId,
+      });
+      notified = tg.sent;
+      note = `Propuesta ${proposalId} creada (OOS PF=${report.outOfSampleMetrics.profitFactor.toFixed(2)}, ${report.outOfSampleMetrics.totalTrades} trades).`;
+    } else {
+      note = `Sin propuesta: Veredicto=${report.verdict}, PF OOS=${report.outOfSampleMetrics.profitFactor.toFixed(
+        2
+      )}, Trades OOS=${report.outOfSampleMetrics.totalTrades} (mínimo: PASA, PF>=1.10, >=8 trades).`;
+    }
+
+    const entry: WeeklyWalkForwardResult = {
+      id: `WFC-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+      executedAt: nowMs,
+      executedAtIso: new Date(nowMs).toISOString(),
+      trigger: force ? 'manual' : 'scheduled',
+      instId: report.instId,
+      timeframe: report.timeframe,
+      verdict: report.verdict,
+      efficiencyRatioPercent: report.efficiencyRatioPercent,
+      inSampleNetPnlPercent: report.inSampleMetrics.netPnlPercent,
+      outOfSampleNetPnlPercent: report.outOfSampleMetrics.netPnlPercent,
+      outOfSampleProfitFactor: report.outOfSampleMetrics.profitFactor,
+      outOfSampleWinratePercent: report.outOfSampleMetrics.winratePercent,
+      outOfSampleMaxDrawdownPercent: report.outOfSampleMetrics.maxDrawdownPercent,
+      outOfSampleTrades: report.outOfSampleMetrics.totalTrades,
+      bestParams: report.bestParams,
+      proposalCreated,
+      proposalId,
+      notified,
+      note,
+    };
+
+    this.lastWeeklyWalkForwardTs = nowMs;
+    const history = await upstash.saveWeeklyWalkForwardResult(entry);
+    await this.recordAudit(
+      this.activeUserId,
+      this.activeUserEmail,
+      'WEEKLY_WALK_FORWARD',
+      `${entry.trigger.toUpperCase()} ${entry.instId} (${entry.timeframe}): ${entry.verdict} | ${note}`
+    );
+    await this.log('INFO', 'WeeklyWalkForward', `${entry.instId}: ${note}`);
+
+    return {
+      skipped: false,
+      result: entry,
+      history,
+    };
+  }
+
+  /**
    * Weekly Watchlist Review (Informational & Advisory Only):
    * - Runs inside executeCronTick() ONLY on Sundays at 8:00 PM (Colombia UTC-5) OR after 7 days since last review.
    * - Skips cleanly without error if Upstash is in quota-exceeded mode.
@@ -2933,6 +3192,7 @@ export class BotEngine {
       upstash.getDailyStats(undefined, fresh),
     ]);
     const cumulativeStats = await upstash.syncCumulativeStats(this.mode, mergedOrders, fresh);
+    const performanceBreakdown = computeTradePerformanceBreakdown(mergedOrders, this.mode);
     const recentOrders = mergedOrders.slice(0, 100);
     
     return {
@@ -2942,6 +3202,7 @@ export class BotEngine {
       config: this.config,
       dailyStats,
       cumulativeStats,
+      performanceBreakdown,
       recentLogs,
       recentOrders,
     };

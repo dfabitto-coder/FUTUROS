@@ -98,31 +98,61 @@ export class StrategyMetaController {
     // Sort by Profit Factor descending
     rankings.sort((a, b) => b.profitFactor - a.profitFactor);
     const winner = rankings[0];
+    const switchMode = baseConfig.strategySwitchMode || 'propose';
 
-    const switchId = `AUTO-${Date.now().toString(36).toUpperCase()}`;
+    if (switchMode === 'auto') {
+      const switchId = `AUTO-${Date.now().toString(36).toUpperCase()}`;
 
-    // Automatically apply the strategy parameters and record in Audit Log (no PENDING proposal created)
-    await botEngine.applyAutonomousStrategySwitch({
-      userId,
-      strategyId: winner.strategyId,
-      strategyName: winner.name,
-      regime: regimeAnalysis.regime,
-      proposalId: switchId,
-    });
+      await botEngine.applyAutonomousStrategySwitch({
+        userId,
+        strategyId: winner.strategyId,
+        strategyName: winner.name,
+        regime: regimeAnalysis.regime,
+        proposalId: switchId,
+      });
 
-    // Send mandatory Telegram message:
-    // "🤖 Estrategia cambiada automáticamente a [Nombre] por régimen [Régimen]"
-    await telegramNotifier.notifyAutonomousStrategySwitch(
-      userId,
-      winner.name,
-      regimeAnalysis.regime
-    );
+      await telegramNotifier.notifyAutonomousStrategySwitch(
+        userId,
+        winner.name,
+        regimeAnalysis.regime
+      );
 
-    const appliedRecord: StrategyProposal = {
-      id: switchId,
+      const appliedRecord: StrategyProposal = {
+        id: switchId,
+        type: 'strategy_switch',
+        createdAt: Date.now(),
+        status: 'approved',
+        instId,
+        timeframe: execTf,
+        regime: regimeAnalysis.regime,
+        recommendedStrategyId: winner.strategyId,
+        proposedParams: {
+          activeStrategyId: winner.strategyId,
+        },
+        metrics: {
+          profitFactor: winner.profitFactor,
+          maxDrawdownPercent: winner.maxDrawdownPercent,
+          sharpeRatio: winner.sharpeRatio,
+          winratePercent: winner.winratePercent,
+          totalTrades: winner.totalTrades,
+          netPnlPercent: winner.netPnlPercent,
+        },
+        reason: `🤖 Estrategia cambiada automáticamente a ${winner.name} por régimen ${regimeAnalysis.regime}`,
+      };
+
+      return {
+        regime: regimeAnalysis.regime,
+        rankings,
+        proposal: appliedRecord,
+      };
+    }
+
+    const proposalId = `STRAT-${Date.now().toString(36).toUpperCase()}`;
+    const pendingProposal: StrategyProposal = {
+      id: proposalId,
       type: 'strategy_switch',
       createdAt: Date.now(),
-      status: 'approved',
+      status: 'pending',
       instId,
       timeframe: execTf,
       regime: regimeAnalysis.regime,
@@ -138,13 +168,27 @@ export class StrategyMetaController {
         totalTrades: winner.totalTrades,
         netPnlPercent: winner.netPnlPercent,
       },
-      reason: `🤖 Estrategia cambiada automáticamente a ${winner.name} por régimen ${regimeAnalysis.regime}`,
+      reason: `💡 Propuesta Meta-Controlador (${regimeAnalysis.regime}): cambiar a ${winner.name} (PF=${winner.profitFactor.toFixed(
+        2
+      )}, Retorno=${winner.netPnlPercent >= 0 ? '+' : ''}${winner.netPnlPercent.toFixed(
+        2
+      )}%). Pendiente de aprobación manual.`,
     };
+
+    const { upstash } = await import('../services/upstashClient.js');
+    await upstash.addProposal(userId, pendingProposal);
+    await telegramNotifier.notifyStrategySwitchProposal(
+      userId,
+      instId,
+      winner.name,
+      regimeAnalysis.regime,
+      proposalId
+    );
 
     return {
       regime: regimeAnalysis.regime,
       rankings,
-      proposal: appliedRecord,
+      proposal: pendingProposal,
     };
   }
 }

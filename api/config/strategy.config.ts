@@ -127,6 +127,7 @@ export const DEFAULT_STRATEGY_CONFIG: StrategyConfig = {
   minVolumeUsdt: 50_000_000,
   minEmaDistancePercent: 0.5,
   autoAdjustRiskProfile: false,
+  strategySwitchMode: 'propose',
   enableMultiTimeframeFilter: true,
   enableFundingRateFilter: true,
   maxAdverseFundingRate: 0.0005, // 0.05% per 8h funding interval

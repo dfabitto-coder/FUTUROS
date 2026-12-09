@@ -18,6 +18,7 @@ import {
   StrategyProposal,
   WatchlistReviewReport,
   WeeklyHealthCheckResult,
+  WeeklyWalkForwardResult,
 } from '../types/index';
 import { botApi, NETWORK_CONNECTION_ERROR_MSG } from '../api/client';
 import {
@@ -110,6 +111,8 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
   const [lastHealthCheckIso, setLastHealthCheckIso] = useState<string | null>(null);
   const [watchlistReviews, setWatchlistReviews] = useState<WatchlistReviewReport[]>([]);
   const [lastWatchlistReviewIso, setLastWatchlistReviewIso] = useState<string | null>(null);
+  const [weeklyWalkForwards, setWeeklyWalkForwards] = useState<WeeklyWalkForwardResult[]>([]);
+  const [lastWeeklyWfIso, setLastWeeklyWfIso] = useState<string | null>(null);
 
   // Walk-Forward Polling State
   const [jobProgress, setJobProgress] = useState<number>(0);
@@ -227,11 +230,22 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
     }
   }, []);
 
+  const loadWeeklyWalkForwards = useCallback(async () => {
+    try {
+      const res = await botApi.getWeeklyWalkForwardHistory();
+      setWeeklyWalkForwards(Array.isArray(res.history) ? res.history : []);
+      setLastWeeklyWfIso(res.lastRunIso || null);
+    } catch {
+      // ignore initial load error
+    }
+  }, []);
+
   useEffect(() => {
     void loadProposals();
     void loadHealthChecks();
     void loadWatchlistReviews();
-  }, [loadProposals, loadHealthChecks, loadWatchlistReviews]);
+    void loadWeeklyWalkForwards();
+  }, [loadProposals, loadHealthChecks, loadWatchlistReviews, loadWeeklyWalkForwards]);
 
   const pollBackgroundJob = useCallback(
     (jobId: string, expectedType: 'walk-forward', consecutiveNetworkErrors = 0) => {
@@ -471,6 +485,34 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
             res.report.notified ? 'Reporte enviado a Telegram.' : 'Guardado en historial (sin envío Telegram).'
           }`
         );
+      }
+    } catch (err) {
+      setIsErrorFeedback(true);
+      setFeedback(formatLabError(err));
+    } finally {
+      setRunningMode(null);
+    }
+  };
+
+  const handleForceWeeklyWalkForward = async () => {
+    setRunningMode('weeklywf');
+    setFeedback(null);
+    setIsErrorFeedback(false);
+    try {
+      const res = await botApi.forceWeeklyWalkForward();
+      if (res?.history) {
+        setWeeklyWalkForwards(res.history);
+      } else {
+        await loadWeeklyWalkForwards();
+      }
+      if (res?.result) {
+        setLastWeeklyWfIso(res.result.executedAtIso);
+        setFeedback(
+          `Walk-Forward Semanal (${res.result.instId} ${res.result.timeframe}): ${res.result.verdict} (OOS/IS=${res.result.efficiencyRatioPercent}%) · ${res.result.note}`
+        );
+        if (res.result.proposalCreated) {
+          await loadProposals();
+        }
       }
     } catch (err) {
       setIsErrorFeedback(true);
@@ -1259,6 +1301,100 @@ export const LabPage: React.FC<Props> = ({ snapshot, onRefresh }) => {
               </div>
             );
           })()
+        )}
+      </div>
+
+      {/* Weekly Walk-Forward Auto-Calibration (Proposal-Only) */}
+      <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 min-w-0">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-800">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+              <GitCompare className="h-4 w-4 text-emerald-400" />
+              Walk-Forward Semanal (Domingos 9:00 PM Colombia · Solo Propuestas)
+            </h3>
+            <p className="text-xs text-slate-400">
+              Valida parámetros fuera de muestra. Nunca aplica cambios sin tu aprobación.{' '}
+              {lastWeeklyWfIso
+                ? `Última ejecución: ${new Date(lastWeeklyWfIso).toLocaleString()}`
+                : 'Aún sin ejecuciones registradas.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={runningMode !== null}
+            onClick={handleForceWeeklyWalkForward}
+            className="px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 rounded transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start sm:self-auto"
+          >
+            <GitCompare className="h-3.5 w-3.5" />
+            {runningMode === 'weeklywf' ? 'Validando...' : 'Ejecutar Walk-Forward Semanal'}
+          </button>
+        </div>
+
+        {(weeklyWalkForwards ?? []).length === 0 ? (
+          <div className="py-6 text-center text-xs text-slate-400">
+            No hay validaciones semanales todavía. Se ejecuta cada domingo a las 9:00 PM (hora Colombia) o al pulsar el botón.
+          </div>
+        ) : (
+          <div className="mt-3 overflow-x-auto w-full">
+            <table className="w-full min-w-[680px] text-left border-collapse text-xs font-mono tabular-nums">
+              <thead>
+                <tr className="border-b border-slate-800 text-slate-400 font-sans">
+                  <th className="py-2.5 pr-3">Fecha</th>
+                  <th className="py-2.5 px-3">Par / TF</th>
+                  <th className="py-2.5 px-3 text-center">Veredicto</th>
+                  <th className="py-2.5 px-3 text-right">Eficiencia OOS/IS</th>
+                  <th className="py-2.5 px-3 text-right">PF / Retorno OOS</th>
+                  <th className="py-2.5 pl-3">Propuesta</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {(weeklyWalkForwards ?? []).slice(0, 8).map((wf) => (
+                  <tr key={wf.id} className="hover:bg-slate-800/30">
+                    <td className="py-2.5 pr-3 text-slate-200 whitespace-nowrap">
+                      <div>{new Date(wf.executedAt).toLocaleDateString()}</div>
+                      <div className="text-[11px] text-slate-400">
+                        {new Date(wf.executedAt).toLocaleTimeString()} · {wf.trigger === 'manual' ? 'Manual' : 'Dom 9PM'}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-200 whitespace-nowrap">
+                      {wf.instId} · {wf.timeframe}
+                    </td>
+                    <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                      <span
+                        className={`px-2 py-0.5 text-[11px] font-semibold rounded ${
+                          wf.verdict === 'PASA'
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                            : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                        }`}
+                      >
+                        {wf.verdict}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 text-right text-slate-200 whitespace-nowrap">
+                      {wf.efficiencyRatioPercent.toFixed(1)}% ({wf.outOfSampleTrades}t)
+                    </td>
+                    <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <span className="text-slate-200">PF {wf.outOfSampleProfitFactor.toFixed(2)}</span>{' '}
+                      ·{' '}
+                      <span className={wf.outOfSampleNetPnlPercent >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                        {wf.outOfSampleNetPnlPercent >= 0 ? '+' : ''}
+                        {wf.outOfSampleNetPnlPercent.toFixed(2)}%
+                      </span>
+                    </td>
+                    <td className="py-2.5 pl-3 text-slate-300 font-sans">
+                      {wf.proposalCreated && wf.proposalId ? (
+                        <span className="text-amber-300 font-mono">
+                          Pendiente: {wf.proposalId}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">{wf.note}</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
 

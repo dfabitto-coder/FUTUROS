@@ -298,4 +298,39 @@ botRouter.get('/watchlist-review-history', async (_req: AuthenticatedRequest, re
   }
 });
 
+botRouter.post('/force-walk-forward-weekly', controlLimiter, async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    const wf = await botEngine.weeklyWalkForwardCalibration(true);
+    if (wf.skipped || !wf.result) {
+      res.status(400).json({
+        ok: false,
+        error: `No se pudo ejecutar el Walk-Forward semanal (${wf.reason || 'omitido'}).`,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      result: wf.result,
+      history: wf.history || [],
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: (err as Error).message });
+  }
+});
 
+botRouter.get('/walk-forward-weekly-history', async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    const [lastRun, history] = await Promise.all([
+      upstash.getWeeklyWalkForwardLastRun(),
+      upstash.getWeeklyWalkForwardHistory(),
+    ]);
+    res.json({
+      ok: true,
+      lastRunIso: lastRun.iso,
+      lastRunTs: lastRun.ts,
+      history,
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: (err as Error).message });
+  }
+});

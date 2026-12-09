@@ -605,6 +605,7 @@ export default function App() {
               openPositions={openPositions}
               dailyStats={dailyStats}
               cumulativeStats={cumulativeStats}
+              performanceBreakdown={snapshot.performanceBreakdown}
               onRefresh={refreshSnapshot}
             />
           )}

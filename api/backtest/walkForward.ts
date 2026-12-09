@@ -50,16 +50,28 @@ export async function runWalkForwardValidation(params: {
   instId: string;
   baseConfig: StrategyConfig;
   inSampleRatio?: number;
+  candlesCount?: number;
+  skipProposalCreation?: boolean;
   onProgress?: (progress: number, stage: string) => Promise<void>;
   shouldAbort?: () => boolean;
 }): Promise<WalkForwardReport> {
-  const { userId, instId, baseConfig, inSampleRatio = 0.7, onProgress, shouldAbort } = params;
+  const {
+    userId,
+    instId,
+    baseConfig,
+    inSampleRatio = 0.7,
+    candlesCount,
+    skipProposalCreation = false,
+    onProgress,
+    shouldAbort,
+  } = params;
 
   const execTf = baseConfig.executionTimeframe || '5m';
-  const targetCandles = getCandlesCountFor30Days(execTf);
+  const default30d = getCandlesCountFor30Days(execTf);
+  const targetCandles = candlesCount && candlesCount >= 300 ? Math.min(candlesCount, default30d) : default30d;
   await onProgress?.(
     10,
-    `Descargando historial de 30 días (${targetCandles} velas de ${execTf}) para ${instId}...`
+    `Descargando historial (${targetCandles} velas de ${execTf}) para ${instId}...`
   );
   const { candles: allCandles } = await loadOrDownloadHistoricalCandles(
     instId,
@@ -186,7 +198,9 @@ export async function runWalkForwardValidation(params: {
     )}% Out-Of-Sample): Eficiencia OOS/IS = ${efficiencyRatioPercent}% (mínimo exigido 60%). Veredicto: ${verdict}.`,
   };
 
-  await upstash.addProposal(userId, proposal);
+  if (!skipProposalCreation) {
+    await upstash.addProposal(userId, proposal);
+  }
 
   return {
     instId,

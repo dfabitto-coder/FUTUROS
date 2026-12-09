@@ -1,6 +1,13 @@
 import React, { useState } from 'react';
 import { ListOrdered, ScrollText } from 'lucide-react';
-import { CumulativeStats, DailyStats, LogEntry, OrderRecord, Position } from '../types/index';
+import {
+  CumulativeStats,
+  DailyStats,
+  LogEntry,
+  OrderRecord,
+  Position,
+  TradePerformanceBreakdown,
+} from '../types/index';
 import { OrdersPage } from './Orders';
 import { LogsPage } from './Logs';
 
@@ -10,6 +17,7 @@ interface Props {
   openPositions: Position[];
   dailyStats: DailyStats;
   cumulativeStats?: CumulativeStats;
+  performanceBreakdown?: TradePerformanceBreakdown;
   onRefresh: () => Promise<void>;
 }
 
@@ -21,6 +29,7 @@ export const HistoryPage: React.FC<Props> = ({
   openPositions,
   dailyStats,
   cumulativeStats,
+  performanceBreakdown,
   onRefresh,
 }) => {
   const [section, setSection] = useState<HistorySection>('all');
@@ -83,6 +92,7 @@ export const HistoryPage: React.FC<Props> = ({
           openPositions={openPositions}
           dailyStats={dailyStats}
           cumulativeStats={cumulativeStats}
+          performanceBreakdown={performanceBreakdown}
           onRefresh={onRefresh}
         />
       )}

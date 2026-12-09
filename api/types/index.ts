@@ -15,6 +15,8 @@ export type SupportedTimeframe = '1m' | '5m' | '15m' | '1H' | '4H' | '1D';
 
 export type MarketRegime = 'TRENDING_UP' | 'TRENDING_DOWN' | 'RANGING' | 'HIGH_VOLATILITY';
 
+export type StrategySwitchMode = 'auto' | 'propose' | 'off';
+
 export type Sector = 'L1' | 'DeFi' | 'Memes' | 'Infra' | 'L2';
 
 export interface OkxAccountConfig {
@@ -65,6 +67,7 @@ export interface StrategyConfig {
   minVolumeUsdt?: number;
   minEmaDistancePercent?: number;
   autoAdjustRiskProfile?: boolean;
+  strategySwitchMode?: StrategySwitchMode;
   enableMultiTimeframeFilter: boolean;
   enableFundingRateFilter: boolean;
   maxAdverseFundingRate: number; // e.g. 0.0005 (0.05% per 8h)
@@ -96,6 +99,20 @@ export interface StrategyConfig {
   tdMode?: MarginMode;             // 'cross' (Cruzado) or 'isolated' (Aislado)
 }
 
+export interface TradeEntryContext {
+  regime?: MarketRegime;
+  riskProfile?: RiskProfile;
+  timeframe?: string;
+  rsi?: number;
+  emaFast?: number;
+  emaSlow?: number;
+  emaDistancePercent?: number;
+  atrPercentile?: number;
+  fundingRate?: number;
+  stopLossPercent?: number;
+  takeProfitPercent?: number;
+}
+
 export interface Position {
   posId: string;
   instId: string;
@@ -118,6 +135,7 @@ export interface Position {
   strategyId: string;
   clOrdId: string;
   orphan?: boolean;
+  entryContext?: TradeEntryContext;
 }
 
 export interface OrderRecord {
@@ -129,12 +147,19 @@ export interface OrderRecord {
   ordType: 'market' | 'limit';
   sz: number;
   px: number;
+  entryPx?: number;
   stopLossPx?: number;
   takeProfitPx?: number;
   state: 'filled' | 'canceled' | 'rejected' | 'pending';
   pnl?: number;
   pnlPercent?: number;
   fee?: number;
+  netPnlAfterFees?: number;
+  durationMs?: number;
+  marketRegime?: MarketRegime;
+  riskProfile?: RiskProfile;
+  timeframe?: string;
+  entryContext?: TradeEntryContext;
   reason: string;
   mode: TradingMode;
   strategyId: string;
@@ -174,6 +199,8 @@ export interface AuditEntry {
     | 'MANUAL_POSITION_CLOSE'
     | 'POSITIONS_SYNC'
     | 'AUTONOMOUS_STRATEGY_SWITCH'
+    | 'STRATEGY_SWITCH_PROPOSED'
+    | 'WEEKLY_WALK_FORWARD'
     | 'SHUTDOWN'
     | 'STARTUP_RECONCILIATION';
   details: string;
@@ -405,4 +432,52 @@ export interface WatchlistReviewReport {
   notifyNote?: string;
 }
 
+export interface TradePerformanceBucket {
+  key: string;
+  label: string;
+  tradesCount: number;
+  winsCount: number;
+  lossesCount: number;
+  winRatePercent: number;
+  netPnlUsdt: number;
+  totalFeesUsdt: number;
+  profitFactor: number;
+  avgDurationMinutes: number | null;
+}
 
+export interface TradePerformanceBreakdown {
+  mode: TradingMode;
+  totalClosedTrades: number;
+  withFullContextCount: number;
+  byStrategy: TradePerformanceBucket[];
+  byRegime: TradePerformanceBucket[];
+  byStrategyAndRegime: TradePerformanceBucket[];
+  byPair: TradePerformanceBucket[];
+}
+
+export interface WeeklyWalkForwardResult {
+  id: string;
+  executedAt: number;
+  executedAtIso: string;
+  trigger: 'scheduled' | 'manual';
+  instId: string;
+  timeframe: string;
+  verdict: 'PASA' | 'RECHAZADO';
+  efficiencyRatioPercent: number;
+  inSampleNetPnlPercent: number;
+  outOfSampleNetPnlPercent: number;
+  outOfSampleProfitFactor: number;
+  outOfSampleWinratePercent: number;
+  outOfSampleMaxDrawdownPercent: number;
+  outOfSampleTrades: number;
+  bestParams: {
+    emaFast: number;
+    emaSlow: number;
+    stopLossPercent: number;
+    takeProfitPercent: number;
+  };
+  proposalCreated: boolean;
+  proposalId?: string;
+  notified: boolean;
+  note: string;
+}

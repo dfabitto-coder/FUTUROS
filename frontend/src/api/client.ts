@@ -10,9 +10,11 @@ import {
   RiskProfile,
   StrategyConfig,
   StrategyProposal,
+  TradePerformanceBreakdown,
   TradingMode,
   WatchlistReviewReport,
   WeeklyHealthCheckResult,
+  WeeklyWalkForwardResult,
 } from '../types/index';
 
 const TOKEN_STORAGE_KEY = 'bot_okx_session_token';
@@ -294,6 +296,21 @@ export const botApi = {
       lastRunTs: number;
       history: WatchlistReviewReport[];
     }>('/api/bot/watchlist-review-history'),
+  forceWeeklyWalkForward: () =>
+    apiRequest<{
+      ok: boolean;
+      result: WeeklyWalkForwardResult;
+      history: WeeklyWalkForwardResult[];
+    }>('/api/bot/force-walk-forward-weekly', {
+      method: 'POST',
+    }),
+  getWeeklyWalkForwardHistory: () =>
+    apiRequest<{
+      ok: boolean;
+      lastRunIso: string | null;
+      lastRunTs: number;
+      history: WeeklyWalkForwardResult[];
+    }>('/api/bot/walk-forward-weekly-history'),
 
   // Credentials (Encrypted AES-256-GCM in Upstash Redis + Server Vault)
   getCredentialsStatus: () =>
@@ -372,6 +389,7 @@ export const botApi = {
         maxDrawdownPercent: number;
       };
       openPositions: Position[];
+      performanceBreakdown?: TradePerformanceBreakdown;
     }>('/api/orders'),
   sendDemoOrder: (instId: string, side: 'long' | 'short') =>
     apiRequest<{ ok: boolean; message: string; order?: OrderRecord }>('/api/orders/demo-order', {

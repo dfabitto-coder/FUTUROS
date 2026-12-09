@@ -1,6 +1,12 @@
 import React, { useState } from 'react';
 import { XCircle } from 'lucide-react';
-import { CumulativeStats, DailyStats, OrderRecord, Position } from '../types/index';
+import {
+  CumulativeStats,
+  DailyStats,
+  OrderRecord,
+  Position,
+  TradePerformanceBreakdown,
+} from '../types/index';
 import { botApi } from '../api/client';
 
 interface Props {
@@ -8,6 +14,7 @@ interface Props {
   openPositions: Position[];
   dailyStats: DailyStats;
   cumulativeStats?: CumulativeStats;
+  performanceBreakdown?: TradePerformanceBreakdown;
   onRefresh: () => Promise<void>;
 }
 
@@ -28,10 +35,14 @@ export const OrdersPage: React.FC<Props> = ({
   openPositions,
   dailyStats,
   cumulativeStats,
+  performanceBreakdown,
   onRefresh,
 }) => {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [closingId, setClosingId] = useState<string | null>(null);
+  const [breakdownTab, setBreakdownTab] = useState<'strategy_regime' | 'strategy' | 'regime' | 'pair'>(
+    'strategy_regime'
+  );
 
   const handleManualClose = async (posId: string) => {
     setClosingId(posId);
@@ -102,6 +113,104 @@ export const OrdersPage: React.FC<Props> = ({
           {feedback}
         </div>
       )}
+
+      {/* Real Performance Breakdown by Strategy, Market Regime & Pair */}
+      {performanceBreakdown && performanceBreakdown.totalClosedTrades > 0 && (() => {
+        const activeRows =
+          breakdownTab === 'strategy'
+            ? performanceBreakdown.byStrategy
+            : breakdownTab === 'regime'
+            ? performanceBreakdown.byRegime
+            : breakdownTab === 'pair'
+            ? performanceBreakdown.byPair
+            : performanceBreakdown.byStrategyAndRegime;
+
+        return (
+          <div className="rounded-lg border border-slate-800 bg-[#111827] p-4 sm:p-5 min-w-0 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-800">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-100">
+                  Desempeño Real por Contexto ({performanceBreakdown.mode.toUpperCase()} ·{' '}
+                  {performanceBreakdown.totalClosedTrades} cierres ·{' '}
+                  {performanceBreakdown.withFullContextCount} con régimen registrado)
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Mide con datos reales qué estrategia, régimen de mercado y par generan dinero neto después de comisiones.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1.5 text-[11px] font-mono">
+                {[
+                  { id: 'strategy_regime' as const, label: 'Estrategia × Régimen' },
+                  { id: 'strategy' as const, label: 'Estrategia' },
+                  { id: 'regime' as const, label: 'Régimen' },
+                  { id: 'pair' as const, label: 'Par' },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setBreakdownTab(tab.id)}
+                    className={`px-2.5 py-1 rounded border transition-colors ${
+                      breakdownTab === tab.id
+                        ? 'bg-emerald-600 text-white border-emerald-500'
+                        : 'bg-[#0B0F17] text-slate-300 border-slate-700 hover:border-slate-500'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto w-full">
+              <table className="w-full min-w-[620px] text-left border-collapse text-xs font-mono tabular-nums">
+                <thead>
+                  <tr className="border-b border-slate-800 text-slate-400 font-sans">
+                    <th className="py-2 pr-3">Segmento</th>
+                    <th className="py-2 px-3 text-right">Trades (W/L)</th>
+                    <th className="py-2 px-3 text-right">Win Rate</th>
+                    <th className="py-2 px-3 text-right">Profit Factor</th>
+                    <th className="py-2 px-3 text-right">Comisiones</th>
+                    <th className="py-2 px-3 text-right">Duración Prom.</th>
+                    <th className="py-2 pl-3 text-right">P&L Neto</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {activeRows.map((row) => (
+                    <tr key={row.key} className="hover:bg-slate-800/30">
+                      <td className="py-2.5 pr-3 font-sans font-semibold text-slate-100">
+                        {row.label}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-slate-300">
+                        {row.tradesCount} ({row.winsCount}W / {row.lossesCount}L)
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-slate-200">
+                        {row.winRatePercent.toFixed(1)}%
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-slate-200">
+                        {row.profitFactor.toFixed(2)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-slate-400">
+                        -{row.totalFeesUsdt.toFixed(2)} USDT
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-slate-400">
+                        {row.avgDurationMinutes !== null ? `${row.avgDurationMinutes}m` : '-'}
+                      </td>
+                      <td
+                        className={`py-2.5 pl-3 text-right font-semibold ${
+                          row.netPnlUsdt >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        {row.netPnlUsdt >= 0 ? '+' : ''}
+                        {row.netPnlUsdt.toFixed(2)} USDT
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Open Positions with Manual Individual Close */}
       {openPositions.length > 0 && (
@@ -237,7 +346,19 @@ export const OrdersPage: React.FC<Props> = ({
                         <span className="text-slate-500">Apertura</span>
                       )}
                     </td>
-                    <td className="py-3 pl-3 text-slate-300 font-sans">{ord.reason}</td>
+                    <td className="py-3 pl-3 text-slate-300 font-sans">
+                      <div>{ord.reason}</div>
+                      {(ord.marketRegime || ord.timeframe || typeof ord.durationMs === 'number') && (
+                        <div className="mt-1 text-[10px] font-mono text-slate-400">
+                          {ord.strategyId}
+                          {ord.marketRegime ? ` · ${ord.marketRegime}` : ''}
+                          {ord.timeframe ? ` · ${ord.timeframe}` : ''}
+                          {typeof ord.durationMs === 'number'
+                            ? ` · ${Math.round(ord.durationMs / 60_000)}m`
+                            : ''}
+                        </div>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>

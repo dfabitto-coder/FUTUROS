@@ -17,6 +17,7 @@ import {
   TradingMode,
   WeeklyHealthCheckResult,
   WatchlistReviewReport,
+  WeeklyWalkForwardResult,
 } from '../types/index.js';
 import { DEFAULT_STRATEGY_CONFIG, DEFAULT_WATCHLIST, SECTOR_MAP } from '../config/strategy.config.js';
 import {
@@ -2022,6 +2023,45 @@ export class UpstashRedisService {
     for (const item of raw) {
       try {
         out.push(JSON.parse(item) as WatchlistReviewReport);
+      } catch {
+        // skip corrupted record
+      }
+    }
+    return out;
+  }
+
+  public async getWeeklyWalkForwardLastRun(): Promise<{ ts: number; iso: string | null }> {
+    const raw = await this.get('walk_forward_weekly:ultima_ejecucion');
+    if (!raw) {
+      return { ts: 0, iso: null };
+    }
+    const numeric = Number(raw);
+    if (Number.isFinite(numeric) && numeric > 0) {
+      return { ts: numeric, iso: new Date(numeric).toISOString() };
+    }
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return { ts: parsed, iso: raw };
+    }
+    return { ts: 0, iso: null };
+  }
+
+  public async saveWeeklyWalkForwardResult(
+    entry: WeeklyWalkForwardResult
+  ): Promise<WeeklyWalkForwardResult[]> {
+    const ttl1Year = 86400 * 365;
+    await this.set('walk_forward_weekly:ultima_ejecucion', entry.executedAtIso, ttl1Year);
+    await this.lpush('walk_forward_weekly:historial', JSON.stringify(entry), 8, ttl1Year);
+    this.flushSnapshotSync();
+    return this.getWeeklyWalkForwardHistory();
+  }
+
+  public async getWeeklyWalkForwardHistory(): Promise<WeeklyWalkForwardResult[]> {
+    const raw = await this.lrange('walk_forward_weekly:historial', 0, 7);
+    const out: WeeklyWalkForwardResult[] = [];
+    for (const item of raw) {
+      try {
+        out.push(JSON.parse(item) as WeeklyWalkForwardResult);
       } catch {
         // skip corrupted record
       }

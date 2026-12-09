@@ -375,6 +375,7 @@ export const SettingsPage: React.FC<Props> = ({
         rsiLongMax: rsiSell,
         minVolumeUsdt: minVolume,
         minEmaDistancePercent: minEmaDist,
+        strategySwitchMode: riskForm.strategySwitchMode || 'propose',
       });
       setRiskForm(res.config);
       onConfigApplied?.(res.config);
@@ -786,6 +787,25 @@ export const SettingsPage: React.FC<Props> = ({
                     }
                     className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
                   />
+                </div>
+
+                <div>
+                  <label className="block text-slate-400 mb-1">Cambio de Estrategia por Régimen</label>
+                  <select
+                    aria-label="Cambio de Estrategia por Régimen"
+                    value={riskForm.strategySwitchMode || 'propose'}
+                    onChange={(e) =>
+                      setRiskForm({
+                        ...riskForm,
+                        strategySwitchMode: e.target.value as StrategyConfig['strategySwitchMode'],
+                      })
+                    }
+                    className="w-full rounded border border-slate-700 bg-[#0B0F17] px-3 py-2 font-mono text-slate-100"
+                  >
+                    <option value="propose">Solo proponer (requiere aprobación)</option>
+                    <option value="auto">Automático (sin posiciones abiertas)</option>
+                    <option value="off">Desactivado (estrategia fija)</option>
+                  </select>
                 </div>
               </div>
 

@@ -2,6 +2,7 @@ import {
   OrderRecord,
   Position,
   StrategyConfig,
+  TradeEntryContext,
   TradingMode,
 } from '../types/index.js';
 import { getContractValue, getSectorForInstrument } from '../config/strategy.config.js';
@@ -52,6 +53,7 @@ export class PositionManager {
     mode: TradingMode;
     strategyId: string;
     orphan?: boolean;
+    entryContext?: TradeEntryContext;
   }): Position {
     const pos: Position = {
       posId: `POS-${params.ordId}`,
@@ -75,6 +77,7 @@ export class PositionManager {
       strategyId: params.strategyId,
       clOrdId: params.clOrdId,
       orphan: params.orphan,
+      entryContext: params.entryContext,
     };
     this.positions.set(pos.posId, pos);
     return pos;
@@ -297,6 +300,7 @@ export class PositionManager {
       ).toFixed(2)
     );
 
+    const closedAt = okxClose.closedAt || Date.now();
     const closeOrder: OrderRecord = {
       ordId: okxClose.ordId || `CLOSE-${Date.now().toString(36).toUpperCase()}`,
       clOrdId: `CL-${pos.clOrdId}`.slice(0, 32),
@@ -306,14 +310,21 @@ export class PositionManager {
       ordType: 'market',
       sz: pos.sz,
       px: exitPx,
+      entryPx: pos.avgPx,
       state: 'filled',
       pnl: pnlUsdt,
       pnlPercent,
       fee: roundTripFee,
+      netPnlAfterFees: pnlUsdt,
+      durationMs: Math.max(0, closedAt - pos.openedAt),
+      marketRegime: pos.entryContext?.regime,
+      riskProfile: pos.entryContext?.riskProfile,
+      timeframe: pos.entryContext?.timeframe,
+      entryContext: pos.entryContext,
       reason,
       mode: pos.mode,
       strategyId: pos.strategyId,
-      createdAt: okxClose.closedAt || Date.now(),
+      createdAt: closedAt,
     };
 
     this.positions.delete(posId);
