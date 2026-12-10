@@ -1593,7 +1593,8 @@ export class UpstashRedisService {
 
   public async getDailyStats(
     dateStr = this.getTodayDateKey(),
-    bypassCache = false
+    bypassCache = false,
+    mode: TradingMode = 'demo'
   ): Promise<{
     date: string;
     pnlUsdt: number;
@@ -1603,7 +1604,11 @@ export class UpstashRedisService {
     maxDrawdownPercent: number;
     startingBalanceUsdt: number;
   }> {
-    const hash = await this.hgetall(`estadisticas_diarias:${dateStr}`, bypassCache);
+    let hash = await this.hgetall(`estadisticas_diarias:${mode}:${dateStr}`, bypassCache);
+    // Preserve same-day legacy Demo entries created before mode separation; never bleed into live.
+    if ((!hash || Object.keys(hash).length === 0) && mode === 'demo') {
+      hash = await this.hgetall(`estadisticas_diarias:${dateStr}`, bypassCache);
+    }
     return {
       date: dateStr,
       pnlUsdt: Number(hash?.pnlUsdt || 0),
@@ -1619,24 +1624,30 @@ export class UpstashRedisService {
     deltaPnlUsdt: number,
     isWin: boolean,
     currentDrawdownPercent: number,
-    startingBalanceUsdt = 10000
+    startingBalanceUsdt = 0,
+    mode: TradingMode = 'demo'
   ): Promise<void> {
     const dateStr = this.getTodayDateKey();
-    const current = await this.getDailyStats(dateStr, true);
+    const current = await this.getDailyStats(dateStr, true, mode);
     const nextPnl = current.pnlUsdt + deltaPnlUsdt;
     const nextTrades = current.tradesCount + 1;
     const nextWins = current.winsCount + (isWin ? 1 : 0);
     const nextLosses = current.lossesCount + (isWin ? 0 : 1);
     const nextDd = Math.max(current.maxDrawdownPercent, currentDrawdownPercent);
-    const resolvedStartBal =
+
+    let resolvedStartBal =
       current.startingBalanceUsdt > 0
         ? current.startingBalanceUsdt
         : startingBalanceUsdt > 0
         ? startingBalanceUsdt
-        : 10000;
+        : 0;
+    if (resolvedStartBal <= 0) {
+      const known = await this.getLastKnownBalance(mode);
+      resolvedStartBal = known && known.totalEqUsdt > 0 ? known.totalEqUsdt : 10000;
+    }
 
     await this.hset(
-      `estadisticas_diarias:${dateStr}`,
+      `estadisticas_diarias:${mode}:${dateStr}`,
       {
         pnlUsdt: nextPnl.toFixed(4),
         tradesCount: String(nextTrades),

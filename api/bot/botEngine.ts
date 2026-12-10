@@ -711,7 +711,8 @@ export class BotEngine {
             pnlUsdt,
             pnlUsdt >= 0,
             pnlPercent < 0 ? Math.abs(pnlPercent) : 0,
-            bal.totalEqUsdt || 10000
+            bal.totalEqUsdt || 0,
+            local.mode
           );
           await upstash.updateCumulativeStats(local.mode, pnlUsdt, pnlUsdt >= 0, {
             ordId: closeOrder.ordId,
@@ -3570,7 +3571,7 @@ export class BotEngine {
       this.getStatusSnapshot(balance, this.activeUserId),
       upstash.getRecentLogs(60),
       okxRest.getOrdersHistory(this.activeUserId, this.mode, fresh),
-      upstash.getDailyStats(undefined, fresh),
+      upstash.getDailyStats(undefined, fresh, this.mode),
       this.getSelfAdaptationStatus(),
     ]);
     const cumulativeStats = await upstash.syncCumulativeStats(this.mode, mergedOrders, fresh);

@@ -15,7 +15,7 @@ ordersRouter.get('/', async (req: AuthenticatedRequest, res: Response) => {
   const mode = botEngine.getMode();
   const [orders, dailyStats, openPositions] = await Promise.all([
     okxRest.getOrdersHistory(req.user!.userId, mode),
-    upstash.getDailyStats(),
+    upstash.getDailyStats(undefined, false, mode),
     Promise.resolve(positionManager.getOpenPositions()),
   ]);
   const performanceBreakdown = computeTradePerformanceBreakdown(orders, mode);

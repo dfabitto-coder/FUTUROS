@@ -384,7 +384,7 @@ export class OkxRestClient {
   ): Promise<AccountBalance> {
     const cacheKey = `${userId}:${mode}`;
     const cached = this.accountBalanceCache.get(cacheKey);
-    const dailyStats = await upstash.getDailyStats(undefined, forceRefresh);
+    const dailyStats = await upstash.getDailyStats(undefined, forceRefresh, mode);
 
     const buildFallbackBalance = async (errMsg: string): Promise<AccountBalance> => {
       const knownGood =

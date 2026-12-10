@@ -334,7 +334,13 @@ export class PositionManager {
     // antes de que la función termine, o los datos se pierden.
     try {
       await upstash.pushOrder(closeOrder);
-      await upstash.updateDailyStats(pnlUsdt, pnlUsdt >= 0, pnlPercent < 0 ? Math.abs(pnlPercent) : 0);
+      await upstash.updateDailyStats(
+        pnlUsdt,
+        pnlUsdt >= 0,
+        pnlPercent < 0 ? Math.abs(pnlPercent) : 0,
+        0,
+        pos.mode
+      );
       await upstash.updateCumulativeStats(pos.mode, pnlUsdt, pnlUsdt >= 0, {
         ordId: closeOrder.ordId,
         instId: closeOrder.instId,
