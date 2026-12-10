@@ -198,7 +198,7 @@ export class BotEngine {
 
     await this.persistState();
 
-    // Run initial OKX position reconciliation, candle pre-warming, and startup Telegram notification
+    // Run initial OKX position reconciliation and candle pre-warming (without Telegram boot spam on serverless cold starts)
     void (async () => {
       try {
         await this.reconcilePositionsWithOkx();
@@ -212,14 +212,6 @@ export class BotEngine {
           )
         );
         this.broadcastSnapshot();
-        await telegramNotifier.notify(
-          this.activeUserId,
-          'lifecycle',
-          '📊 FUTUROS - Arranque Autónomo y Reconciliación Completados',
-          `Estado activo: ${this.state} | Modo: ${this.mode.toUpperCase()} | AUTO_START_ON_BOOT: ${
-            autoStartOnBoot ? 'ON' : 'OFF'
-          } | Posiciones activas: ${positionManager.getOpenPositions().length}`
-        );
       } catch {
         // Ignore background warmup errors
       }
