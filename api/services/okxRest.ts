@@ -943,6 +943,43 @@ export class OkxRestClient {
     return fallbackTickers;
   }
 
+  /**
+   * Fetches real-time ticker prices (un-cached) from GET /api/v5/market/ticker?instId=...
+   * Used right before market order placement so attachAlgoOrds SL/TP match live market price.
+   */
+  public async getLiveTickerPrice(
+    instId: string
+  ): Promise<{ last: number; askPx: number; bidPx: number } | null> {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3000);
+      const url = `${OKX_BASE_URL}/api/v5/market/ticker?instId=${encodeURIComponent(instId)}`;
+      const res = await fetch(url, { signal: controller.signal });
+      clearTimeout(timeout);
+
+      if (res.ok) {
+        const json = (await res.json()) as {
+          code: string;
+          data?: Array<{ last?: string; askPx?: string; bidPx?: string }>;
+        };
+        const item = json.code === '0' ? json.data?.[0] : undefined;
+        const last = Number(item?.last || 0);
+        const askPx = Number(item?.askPx || 0);
+        const bidPx = Number(item?.bidPx || 0);
+        if (Number.isFinite(last) && last > 0) {
+          return {
+            last,
+            askPx: Number.isFinite(askPx) && askPx > 0 ? askPx : last,
+            bidPx: Number.isFinite(bidPx) && bidPx > 0 ? bidPx : last,
+          };
+        }
+      }
+    } catch {
+      // Fallback to strategy-provided entryPx when network ticker is unavailable
+    }
+    return null;
+  }
+
   // 6. GET /api/v5/public/funding-rate
   public async getFundingRate(
     instId: string
@@ -1189,11 +1226,54 @@ export class OkxRestClient {
       }
     }
 
-    // 4. Query GET /api/v5/public/instruments?instType=SWAP and round `sz` to exact multiple of `lotSz`
-    const inst = await this.getInstrumentInfo(params.instId);
+    // 4. Query GET /api/v5/public/instruments?instType=SWAP and round `sz` to exact multiple of `lotSz`.
+    // Also fetch live ticker price (un-cached) so SL/TP on market orders are anchored to live market price
+    // instead of stale closed-candle prices (prevents OKX Error 51050/51051 and SL/TP drift).
+    const [inst, liveTicker] = await Promise.all([
+      this.getInstrumentInfo(params.instId),
+      this.getLiveTickerPrice(params.instId),
+    ]);
     const validSz = this.roundSizeToLotSz(params.sz, inst);
-    const validSlPx = roundPriceToTick(params.stopLossPx, inst.tickSz);
-    const validTpPx = roundPriceToTick(params.takeProfitPx, inst.tickSz);
+
+    const safeTick = inst.tickSz > 0 ? inst.tickSz : 0.01;
+    const baseEntryPx = params.entryPx > 0 ? params.entryPx : liveTicker?.last || 0;
+    const slDistRatio =
+      baseEntryPx > 0 && params.stopLossPx > 0
+        ? Math.abs(baseEntryPx - params.stopLossPx) / baseEntryPx
+        : 0.02;
+    const tpDistRatio =
+      baseEntryPx > 0 && params.takeProfitPx > 0
+        ? Math.abs(params.takeProfitPx - baseEntryPx) / baseEntryPx
+        : 0.04;
+
+    const anchorPx = liveTicker ? liveTicker.last : baseEntryPx;
+    let validSlPx = roundPriceToTick(params.stopLossPx, safeTick);
+    let validTpPx = roundPriceToTick(params.takeProfitPx, safeTick);
+
+    if (liveTicker && anchorPx > 0) {
+      const upperRef = Math.max(liveTicker.last, liveTicker.askPx);
+      const lowerRef = Math.min(liveTicker.last, liveTicker.bidPx);
+
+      if (params.posSide === 'long') {
+        validSlPx = roundPriceToTick(anchorPx * (1 - slDistRatio), safeTick);
+        validTpPx = roundPriceToTick(anchorPx * (1 + tpDistRatio), safeTick);
+        if (validTpPx <= upperRef) {
+          validTpPx = roundPriceToTick(upperRef + safeTick * 2, safeTick);
+        }
+        if (validSlPx >= lowerRef) {
+          validSlPx = roundPriceToTick(Math.max(safeTick, lowerRef - safeTick * 2), safeTick);
+        }
+      } else {
+        validSlPx = roundPriceToTick(anchorPx * (1 + slDistRatio), safeTick);
+        validTpPx = roundPriceToTick(anchorPx * (1 - tpDistRatio), safeTick);
+        if (validTpPx >= lowerRef) {
+          validTpPx = roundPriceToTick(Math.max(safeTick, lowerRef - safeTick * 2), safeTick);
+        }
+        if (validSlPx <= upperRef) {
+          validSlPx = roundPriceToTick(upperRef + safeTick * 2, safeTick);
+        }
+      }
+    }
 
     const tdMode: MarginMode = params.tdMode === 'isolated' ? 'isolated' : 'cross';
 
@@ -1253,10 +1333,11 @@ export class OkxRestClient {
         const ordId = res.data[0].ordId;
 
         // 5. Verify with OKX that the order reached "filled" state (market order confirmation)
+        const refEntryPx = anchorPx > 0 ? anchorPx : params.entryPx;
         let confirmedState: OrderRecord['state'] = 'pending';
-        let fillPx = params.entryPx;
+        let fillPx = refEntryPx;
         let fillSz = validSz;
-        let fillFee = Number((validSz * inst.ctVal * params.entryPx * 0.0005).toFixed(4));
+        let fillFee = Number((validSz * inst.ctVal * refEntryPx * 0.0005).toFixed(4));
 
         for (let attempt = 0; attempt < 3; attempt++) {
           const details = await this.getOrderDetailsFromExchange({
