@@ -6,12 +6,12 @@ const DEFAULT_TELEGRAM_EVENTS = {
   tradeOpen: true,
   tradeClose: true,
   killSwitch: true,
-  criticalError: false,
-  healthCheckFail: false,
+  criticalError: true,
+  healthCheckFail: true,
   dailySummary: false,
-  strategyRecommendation: false,
+  strategyRecommendation: true,
   watchlistReview: true,
-  lifecycle: false,
+  lifecycle: true,
 };
 
 export const NotificationsPage: React.FC = () => {

@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { botEngine } from '../bot/botEngine.js';
+import { telegramNotifier } from '../services/telegramNotifier.js';
 
 export const cronRouter = Router();
 
@@ -17,9 +18,20 @@ const handleCronTick = async (req: Request, res: Response) => {
       timestamp: tickResult.timestamp,
     });
   } catch (err) {
+    const errMsg = (err as Error).message || 'Error ejecutando tick del Cron Job.';
+    try {
+      await telegramNotifier.notify(
+        'usr_admin_default',
+        'criticalError',
+        'Fallo Crítico en Cron Tick',
+        errMsg
+      );
+    } catch {
+      // Never block error response on Telegram failure
+    }
     res.status(500).json({
       status: 'error',
-      error: (err as Error).message || 'Error ejecutando tick del Cron Job.',
+      error: errMsg,
     });
   }
 };

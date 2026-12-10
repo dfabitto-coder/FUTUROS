@@ -1477,11 +1477,23 @@ export class BotEngine {
         this.state = 'RUNNING';
         this.lastTransitionTs = Date.now();
         await this.log('INFO', 'BotEngine', 'Cooldown finalizado: bot reanudado automáticamente a RUNNING.');
+        await this.notifyTelegramSafely(
+          this.activeUserId,
+          'lifecycle',
+          'Cooldown Finalizado — Bot Reanudado (RUNNING)',
+          `Modo: ${this.mode.toUpperCase()} | El periodo de enfriamiento terminó y el bot volvió a RUNNING automáticamente.`
+        );
       } else {
         await this.log(
           'WARN',
           'BotEngine',
           'Cooldown de pérdidas consecutivas finalizado. Esperando confirmación manual (START) para volver a RUNNING.'
+        );
+        await this.notifyTelegramSafely(
+          this.activeUserId,
+          'lifecycle',
+          'Cooldown Finalizado — Esperando START Manual',
+          `Modo: ${this.mode.toUpperCase()} | El cooldown terminó, pero el bot permanece en PAUSED hasta que pulses START manualmente.`
         );
       }
       if (!skipPersist) {
@@ -1551,7 +1563,7 @@ export class BotEngine {
       this.lastTransitionTs = Date.now();
       this.cooldownUntil = Date.now() + (decision.cooldownDurationMs || 4 * 3600 * 1000);
       await this.log('RISK', 'KillSwitch', decision.reason);
-      await telegramNotifier.notify(
+      await this.notifyTelegramSafely(
         this.activeUserId,
         'killSwitch',
         'Pausa por Pérdidas Consecutivas (Cooldown)',
@@ -1602,16 +1614,32 @@ export class BotEngine {
     }, 5 * 60_000);
   }
 
+  private async notifyTelegramSafely(
+    userId: string,
+    eventType: Parameters<typeof telegramNotifier.notify>[1],
+    title: string,
+    details: string
+  ): Promise<void> {
+    const res = await telegramNotifier.notify(userId, eventType, title, details);
+    if (!res.sent && res.reason) {
+      await this.log(
+        'WARN',
+        'Telegram',
+        `No se envió alerta (${eventType} - ${title}): ${res.reason}`
+      );
+    }
+  }
+
   public async triggerKillSwitch(reason: string, skipPersist = false): Promise<void> {
     this.state = 'KILLED';
     this.killReason = reason;
     this.lastTransitionTs = Date.now();
     await this.log('KILL', 'KillSwitch', reason);
-    await telegramNotifier.notify(
+    await this.notifyTelegramSafely(
       this.activeUserId,
       'killSwitch',
       'KILL SWITCH ACTIVADO — Parada de Emergencia',
-      `Motivo: ${reason}\nEstado: KILLED (requiere reactivación manual explícita)`
+      `Motivo: ${reason}\nModo: ${this.mode.toUpperCase()}\nEstado: KILLED (requiere reactivación manual explícita)`
     );
     if (!skipPersist) {
       await this.persistState();
@@ -1637,6 +1665,12 @@ export class BotEngine {
 
     await this.recordAudit(userId, userEmail, 'BOT_START', `Bot iniciado en modo ${this.mode.toUpperCase()}`);
     await this.log('INFO', 'BotEngine', `Bot en estado RUNNING (Modo ${this.mode.toUpperCase()}) por ${userEmail}`);
+    await this.notifyTelegramSafely(
+      userId,
+      'lifecycle',
+      'Bot Iniciado (RUNNING)',
+      `Estado: RUNNING | Modo: ${this.mode.toUpperCase()}\nOperador: ${userEmail}\nPares vigilados: ${this.watchlist.length} | Posiciones abiertas: ${positionManager.getOpenPositions().length}`
+    );
     await this.persistState();
     this.broadcastSnapshot();
     return { ok: true, message: 'Bot en estado RUNNING. Evaluando estrategias en cada vela cerrada.' };
@@ -1646,6 +1680,8 @@ export class BotEngine {
     if (this.state === 'KILLED') {
       return { ok: false, message: 'El bot está en estado KILLED.' };
     }
+    this.activeUserId = userId;
+    this.activeUserEmail = userEmail;
     this.state = 'PAUSED';
     this.lastTransitionTs = Date.now();
     await this.recordAudit(userId, userEmail, 'BOT_PAUSE', 'Bot pausado manualmente');
@@ -1653,6 +1689,12 @@ export class BotEngine {
       'WARN',
       'BotEngine',
       `Bot cambiado a PAUSED por ${userEmail}. No abrirá nuevas posiciones pero mantiene stops activos.`
+    );
+    await this.notifyTelegramSafely(
+      userId,
+      'lifecycle',
+      'Bot Pausado (PAUSED)',
+      `Estado: PAUSED | Modo: ${this.mode.toUpperCase()}\nOperador: ${userEmail}\nNo abrirá nuevas entradas, pero mantiene SL/TP activos en ${positionManager.getOpenPositions().length} posición(es).`
     );
     await this.persistState();
     this.broadcastSnapshot();
@@ -1666,10 +1708,18 @@ export class BotEngine {
         message: 'El bot está en estado KILLED. Usa RESET KILL para desbloquear.',
       };
     }
+    this.activeUserId = userId;
+    this.activeUserEmail = userEmail;
     this.state = 'STOPPED';
     this.lastTransitionTs = Date.now();
     await this.recordAudit(userId, userEmail, 'BOT_STOP', 'Bot detenido manualmente');
     await this.log('INFO', 'BotEngine', `Bot detenido (STOPPED) por ${userEmail}.`);
+    await this.notifyTelegramSafely(
+      userId,
+      'lifecycle',
+      'Bot Detenido (STOPPED)',
+      `Estado: STOPPED | Modo: ${this.mode.toUpperCase()}\nOperador: ${userEmail}\nPosiciones abiertas en OKX: ${positionManager.getOpenPositions().length}`
+    );
     await this.persistState();
     this.broadcastSnapshot();
     return { ok: true, message: 'Bot detenido (STOPPED).' };
@@ -1677,6 +1727,8 @@ export class BotEngine {
 
   public async resetKillSwitch(userId: string, userEmail: string): Promise<{ ok: boolean; message: string }> {
     const prevReason = this.killReason || 'Kill switch manual';
+    this.activeUserId = userId;
+    this.activeUserEmail = userEmail;
     this.state = 'STOPPED';
     this.killReason = null;
     this.cooldownUntil = null;
@@ -1695,6 +1747,12 @@ export class BotEngine {
       'KillSwitch',
       `Estado KILLED reseteado manualmente por ${userEmail}. Bot en STOPPED listo para operar.`
     );
+    await this.notifyTelegramSafely(
+      userId,
+      'lifecycle',
+      'Kill Switch Reseteado (STOPPED)',
+      `Estado actual: STOPPED | Modo: ${this.mode.toUpperCase()}\nOperador: ${userEmail}\nMotivo previo: ${prevReason}`
+    );
     await this.persistState();
     this.broadcastSnapshot();
     return { ok: true, message: 'Kill Switch reseteado. El bot está en STOPPED.' };
@@ -1712,17 +1770,19 @@ export class BotEngine {
     const closedEvents = await positionManager.closeAllPositionsPanic(userId);
     const reason = `BOTÓN DE PÁNICO activado manualmente por ${userEmail}. ${closedEvents.length} posiciones cerradas a mercado.`;
 
+    this.activeUserId = userId;
+    this.activeUserEmail = userEmail;
     this.state = 'KILLED';
     this.killReason = reason;
     this.lastTransitionTs = Date.now();
 
     await this.recordAudit(userId, userEmail, 'PANIC_BUTTON', reason);
     await this.log('KILL', 'PanicButton', reason);
-    await telegramNotifier.notify(
+    await this.notifyTelegramSafely(
       userId,
       'killSwitch',
       'BOTÓN DE PÁNICO EJECUTADO',
-      reason
+      `${reason}\nModo: ${this.mode.toUpperCase()}\nEstado: KILLED`
     );
     await this.persistState();
     this.broadcastSnapshot();
@@ -1797,12 +1857,20 @@ export class BotEngine {
       'MODE_SWITCH',
       `Cambio de entorno a modo ${targetMode.toUpperCase()} (Modo Autónomo Desatendido)`
     );
+    this.activeUserId = userId;
+    this.activeUserEmail = userEmail;
     await this.log(
       'WARN',
       'BotEngine',
       targetMode === 'live'
         ? 'Modo cambiado a REAL (LIVE): El modo autónomo en cuenta real operará con tu dinero sin pedir permiso. Asegúrate de haber probado en Demo.'
         : 'Modo de operación cambiado a DEMO (Header x-simulated-trading: 1 ACTIVO).'
+    );
+    await this.notifyTelegramSafely(
+      userId,
+      'lifecycle',
+      `Cambio de Entorno a ${targetMode.toUpperCase()}`,
+      `Entorno activo: ${targetMode === 'live' ? 'REAL (LIVE - Dinero Real)' : 'DEMO (Simulado)'}\nOperador: ${userEmail}\nEstado del bot: ${this.state}`
     );
     await this.persistState();
     this.broadcastSnapshot();
@@ -3555,8 +3623,8 @@ export class BotEngine {
     if (level === 'ERROR' || level === 'KILL') {
       this.lastError = message;
     }
-    if (level === 'ERROR') {
-      void telegramNotifier.notify(
+    if (level === 'ERROR' && component !== 'Telegram') {
+      await telegramNotifier.notify(
         this.activeUserId,
         'criticalError',
         `Error en ${component}`,

@@ -15,6 +15,21 @@ export type TelegramEventType = keyof TelegramEventPreferences;
 
 export const TELEGRAM_MESSAGE_PREFIX = '📊 FUTUROS';
 
+export function escapeTelegramHtml(text: unknown): string {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function stripSimpleHtmlTags(text: string): string {
+  return text
+    .replace(/<\/?(b|i|code|pre|strong|em)>/gi, '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
 export class TelegramNotifierService {
   public async isConfigured(userId = 'usr_admin_default'): Promise<boolean> {
     const config = await upstash.getDecryptedTelegramConfig(userId);
@@ -35,7 +50,7 @@ export class TelegramNotifierService {
     rawOverrideText?: string
   ): Promise<{ sent: boolean; reason?: string }> {
     try {
-      const config = await upstash.getDecryptedTelegramConfig(userId);
+      const config = await upstash.getDecryptedTelegramConfig(userId, true);
       const token = sanitizeTelegramToken(config.botToken);
       const chatId = sanitizeTelegramChatId(config.chatId);
 
@@ -46,28 +61,35 @@ export class TelegramNotifierService {
         return { sent: false, reason: `Event ${eventType} disabled by user preferences` };
       }
 
-      const cleanTitle = title.replace(/^📊\s*BOT\s*2\s*[-—:]?\s*/i, '').trim();
+      const cleanTitle = title.replace(/^📊\s*(BOT\s*2|FUTUROS)\s*[-—:]?\s*/i, '').trim();
       const formattedOverride =
         rawOverrideText && !rawOverrideText.startsWith(TELEGRAM_MESSAGE_PREFIX)
           ? `${TELEGRAM_MESSAGE_PREFIX} - ${rawOverrideText}`
           : rawOverrideText;
 
-      const text =
+      const htmlText =
         formattedOverride ||
-        `${TELEGRAM_MESSAGE_PREFIX} - <b>${cleanTitle}</b>\n${details}\n<i>${new Date().toISOString()}</i>`;
+        `${TELEGRAM_MESSAGE_PREFIX} - <b>${escapeTelegramHtml(cleanTitle)}</b>\n${escapeTelegramHtml(
+          details
+        )}\n<i>${new Date().toISOString()}</i>`;
 
-      const sendWithToken = async (tk: string, cid: string) => {
+      const sendWithToken = async (
+        tk: string,
+        cid: string,
+        messageText: string,
+        useHtml: boolean
+      ) => {
         const url = `https://api.telegram.org/bot${tk}/sendMessage`;
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 4000);
+        const timeoutId = setTimeout(() => controller.abort(), 7000);
         try {
           return await fetch(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               chat_id: cid,
-              text,
-              parse_mode: 'HTML',
+              text: messageText,
+              ...(useHtml ? { parse_mode: 'HTML' } : {}),
               disable_web_page_preview: true,
             }),
             signal: controller.signal,
@@ -77,21 +99,54 @@ export class TelegramNotifierService {
         }
       };
 
-      let res = await sendWithToken(token, chatId);
+      const deliver = async (tk: string, cid: string): Promise<Response> => {
+        let lastErr: unknown = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            let response = await sendWithToken(tk, cid, htmlText, true);
+            if (!response.ok && response.status === 400) {
+              const plainText = stripSimpleHtmlTags(htmlText);
+              response = await sendWithToken(tk, cid, plainText, false);
+            }
+            if (response.ok || (response.status !== 429 && response.status < 500)) {
+              return response;
+            }
+            if (attempt === 0) {
+              await new Promise((resolve) => setTimeout(resolve, 350));
+              continue;
+            }
+            return response;
+          } catch (err) {
+            lastErr = err;
+            if (attempt === 0) {
+              await new Promise((resolve) => setTimeout(resolve, 350));
+              continue;
+            }
+          }
+        }
+        throw lastErr instanceof Error ? lastErr : new Error('Telegram network error');
+      };
+
+      let res = await deliver(token, chatId);
 
       // If stored token returned 404/401 and environment variable has a different valid token, try env fallback
       const envToken = sanitizeTelegramToken(process.env.TELEGRAM_BOT_TOKEN || '');
       const envChat = sanitizeTelegramChatId(process.env.TELEGRAM_CHAT_ID || '') || chatId;
       if (!res.ok && (res.status === 404 || res.status === 401) && envToken && envToken !== token) {
-        res = await sendWithToken(envToken, envChat);
+        res = await deliver(envToken, envChat);
       }
 
       if (!res.ok) {
-        return { sent: false, reason: `Telegram HTTP ${res.status}` };
+        const bodySnippet = (await res.text().catch(() => '')).slice(0, 140);
+        const reason = bodySnippet ? `Telegram HTTP ${res.status}: ${bodySnippet}` : `Telegram HTTP ${res.status}`;
+        console.warn(`[Telegram] ${eventType} delivery failed: ${reason}`);
+        return { sent: false, reason };
       }
       return { sent: true };
     } catch (err) {
-      return { sent: false, reason: (err as Error).message };
+      const reason = (err as Error).message || 'Unknown Telegram error';
+      console.warn(`[Telegram] ${eventType} delivery exception: ${reason}`);
+      return { sent: false, reason };
     }
   }
 
@@ -104,7 +159,9 @@ export class TelegramNotifierService {
     strategyName: string,
     regime: string
   ): Promise<{ sent: boolean; reason?: string }> {
-    const message = `${TELEGRAM_MESSAGE_PREFIX} - Estrategia cambiada automáticamente a ${strategyName} por régimen ${regime}`;
+    const message = `${TELEGRAM_MESSAGE_PREFIX} - Estrategia cambiada automáticamente a ${escapeTelegramHtml(
+      strategyName
+    )} por régimen ${escapeTelegramHtml(regime)}`;
     return this.notify(
       userId,
       'strategyRecommendation',
@@ -123,9 +180,11 @@ export class TelegramNotifierService {
   ): Promise<{ sent: boolean; reason?: string }> {
     const message =
       `💡 <b>Propuesta de Cambio de Estrategia (Requiere Aprobación)</b>\n` +
-      `Par guía: <b>${instId}</b> · Régimen: <b>${regime}</b>\n` +
-      `Estrategia sugerida: <b>${strategyName}</b>\n` +
-      `ID: <code>${proposalId}</code>\n` +
+      `Par guía: <b>${escapeTelegramHtml(instId)}</b> · Régimen: <b>${escapeTelegramHtml(
+        regime
+      )}</b>\n` +
+      `Estrategia sugerida: <b>${escapeTelegramHtml(strategyName)}</b>\n` +
+      `ID: <code>${escapeTelegramHtml(proposalId)}</code>\n` +
       `<i>No se aplicó automáticamente. Apruébala o recházala en Avanzado → Laboratorio.</i>`;
     return this.notify(
       userId,
@@ -155,7 +214,9 @@ export class TelegramNotifierService {
     const sign = params.oosNetPnlPercent >= 0 ? '+' : '';
     const message =
       `🧪 <b>Walk-Forward Semanal APROBADO (Pendiente de tu firma)</b>\n` +
-      `Par: <b>${params.instId}</b> (${params.timeframe}) · ID: <code>${params.proposalId}</code>\n` +
+      `Par: <b>${escapeTelegramHtml(params.instId)}</b> (${escapeTelegramHtml(
+        params.timeframe
+      )}) · ID: <code>${escapeTelegramHtml(params.proposalId)}</code>\n` +
       `Eficiencia OOS/IS: <b>${params.efficiencyRatioPercent}%</b>\n` +
       `Métricas OOS: PF <b>${params.oosProfitFactor.toFixed(2)}</b> | Retorno <b>${sign}${params.oosNetPnlPercent.toFixed(2)}%</b> | DD -${params.oosMaxDrawdownPercent.toFixed(2)}%\n` +
       `Parámetros propuestos: EMA ${params.bestParams.emaFast}/${params.bestParams.emaSlow} · SL ${params.bestParams.stopLossPercent}% · TP ${params.bestParams.takeProfitPercent}%\n` +
@@ -193,8 +254,12 @@ export class TelegramNotifierService {
   }): Promise<{ sent: boolean; reason?: string }> {
     const sign = params.oosNetPnlPercent >= 0 ? '+' : '';
     const message =
-      `🤖 <b>Auto-Calibración Walk-Forward Aplicada (${params.mode.toUpperCase()})</b>\n` +
-      `Par: <b>${params.instId}</b> (${params.timeframe}) · ID: <code>${params.proposalId}</code>\n` +
+      `🤖 <b>Auto-Calibración Walk-Forward Aplicada (${escapeTelegramHtml(
+        params.mode.toUpperCase()
+      )})</b>\n` +
+      `Par: <b>${escapeTelegramHtml(params.instId)}</b> (${escapeTelegramHtml(
+        params.timeframe
+      )}) · ID: <code>${escapeTelegramHtml(params.proposalId)}</code>\n` +
       `OOS: PF <b>${params.oosProfitFactor.toFixed(2)}</b> | Retorno <b>${sign}${params.oosNetPnlPercent.toFixed(2)}%</b> | Eficiencia <b>${params.efficiencyRatioPercent}%</b>\n` +
       `Antes: EMA ${params.prevParams.emaFast}/${params.prevParams.emaSlow} · SL ${params.prevParams.stopLossPercent}% · TP ${params.prevParams.takeProfitPercent}%\n` +
       `Ahora: EMA ${params.nextParams.emaFast}/${params.nextParams.emaSlow} · SL ${params.nextParams.stopLossPercent}% · TP ${params.nextParams.takeProfitPercent}%\n` +
@@ -214,8 +279,10 @@ export class TelegramNotifierService {
     reason: string;
   }): Promise<{ sent: boolean; reason?: string }> {
     const message =
-      `↩️ <b>Reversión Automática de Parámetros (${params.mode.toUpperCase()})</b>\n` +
-      `${params.reason}`;
+      `↩️ <b>Reversión Automática de Parámetros (${escapeTelegramHtml(
+        params.mode.toUpperCase()
+      )})</b>\n` +
+      `${escapeTelegramHtml(params.reason)}`;
     return this.notify(
       params.userId,
       'strategyRecommendation',
@@ -231,8 +298,10 @@ export class TelegramNotifierService {
     reason: string;
   }): Promise<{ sent: boolean; reason?: string }> {
     const message =
-      `🛑 <b>Filtro Adaptativo 7d Activado (${params.mode.toUpperCase()})</b>\n` +
-      `${params.reason}`;
+      `🛑 <b>Filtro Adaptativo 7d Activado (${escapeTelegramHtml(
+        params.mode.toUpperCase()
+      )})</b>\n` +
+      `${escapeTelegramHtml(params.reason)}`;
     return this.notify(
       params.userId,
       'strategyRecommendation',
@@ -250,7 +319,9 @@ export class TelegramNotifierService {
     userId: string,
     profileLabel: string
   ): Promise<{ sent: boolean; reason?: string }> {
-    const message = `${TELEGRAM_MESSAGE_PREFIX} - ⚙️ Perfil de riesgo cambiado a ${profileLabel}`;
+    const message = `${TELEGRAM_MESSAGE_PREFIX} - ⚙️ Perfil de riesgo cambiado a ${escapeTelegramHtml(
+      profileLabel
+    )}`;
     return this.notify(
       userId,
       'lifecycle',
@@ -267,7 +338,11 @@ export class TelegramNotifierService {
     marketStateLabel: string,
     profileLabel: string
   ): Promise<{ sent: boolean; reason?: string }> {
-    const message = `🤖 Ajuste Automático: El mercado de ${instId} en ${timeframe} está ${marketStateLabel}. Cambié el perfil a ${profileLabel} para optimizar el riesgo.`;
+    const message = `🤖 Ajuste Automático: El mercado de ${escapeTelegramHtml(
+      instId
+    )} en ${escapeTelegramHtml(timeframe)} está ${escapeTelegramHtml(
+      marketStateLabel
+    )}. Cambié el perfil a ${escapeTelegramHtml(profileLabel)} para optimizar el riesgo.`;
     return this.notify(
       userId,
       'strategyRecommendation',
@@ -284,12 +359,12 @@ export class TelegramNotifierService {
     const curSign = result.currentMetrics.pnlPercent >= 0 ? '+' : '';
     const bestSign = result.bestMetrics.pnlPercent >= 0 ? '+' : '';
     const message =
-      `🩺 <b>Health Check Semanal (${result.instId} · 2 semanas / 1H)</b>\n` +
+      `🩺 <b>Health Check Semanal (${escapeTelegramHtml(result.instId)} · 2 semanas / 1H)</b>\n` +
       `Discrepancia significativa detectada (solo informativo, sin cambios automáticos):\n` +
-      `• <b>Perfil Actual (${result.currentProfileLabel}):</b> PnL ${curSign}${result.currentMetrics.pnlPercent.toFixed(2)}% | PF ${result.currentMetrics.profitFactor.toFixed(2)} | DD -${result.currentMetrics.maxDrawdown.toFixed(2)}% | WR ${result.currentMetrics.winRate.toFixed(1)}%\n` +
-      `• <b>Mejor Alternativa (${result.bestProfileLabel}):</b> PnL ${bestSign}${result.bestMetrics.pnlPercent.toFixed(2)}% | PF ${result.bestMetrics.profitFactor.toFixed(2)} | DD -${result.bestMetrics.maxDrawdown.toFixed(2)}% | WR ${result.bestMetrics.winRate.toFixed(1)}%\n` +
+      `• <b>Perfil Actual (${escapeTelegramHtml(result.currentProfileLabel)}):</b> PnL ${curSign}${result.currentMetrics.pnlPercent.toFixed(2)}% | PF ${result.currentMetrics.profitFactor.toFixed(2)} | DD -${result.currentMetrics.maxDrawdown.toFixed(2)}% | WR ${result.currentMetrics.winRate.toFixed(1)}%\n` +
+      `• <b>Mejor Alternativa (${escapeTelegramHtml(result.bestProfileLabel)}):</b> PnL ${bestSign}${result.bestMetrics.pnlPercent.toFixed(2)}% | PF ${result.bestMetrics.profitFactor.toFixed(2)} | DD -${result.bestMetrics.maxDrawdown.toFixed(2)}% | WR ${result.bestMetrics.winRate.toFixed(1)}%\n` +
       `• <b>Diferencia PnL:</b> +${result.pnlDiffPercent.toFixed(2)}%\n` +
-      `• <b>Motivo:</b> ${result.notifyReason}`;
+      `• <b>Motivo:</b> ${escapeTelegramHtml(result.notifyReason)}`;
 
     return this.notify(
       userId,
@@ -313,7 +388,9 @@ export class TelegramNotifierService {
     const pairLines = report.pairs
       .map((p) => {
         const pnlSign = p.pnlUsdt >= 0 ? '+' : '';
-        return `${statusIcon(p.status)} <b>${p.instId}</b> (${p.sector}): ${p.tradesCount}t | ${pnlSign}${p.pnlUsdt.toFixed(2)} USDT | WR ${p.winRate.toFixed(0)}% | Vol ${formatVol(p.avgVolume24h)}`;
+        return `${statusIcon(p.status)} <b>${escapeTelegramHtml(p.instId)}</b> (${escapeTelegramHtml(
+          p.sector
+        )}): ${p.tradesCount}t | ${pnlSign}${p.pnlUsdt.toFixed(2)} USDT | WR ${p.winRate.toFixed(0)}% | Vol ${formatVol(p.avgVolume24h)}`;
       })
       .join('\n');
 
@@ -323,7 +400,11 @@ export class TelegramNotifierService {
           report.suggestions
             .map(
               (s) =>
-                `• Cambiar <b>${s.replaceInstId || 'par débil'}</b> → <b>${s.suggestedInstId}</b> (${s.sector}, Vol 24h ${formatVol(s.volume24hUsdt)}): ${s.reason}`
+                `• Cambiar <b>${escapeTelegramHtml(
+                  s.replaceInstId || 'par débil'
+                )}</b> → <b>${escapeTelegramHtml(s.suggestedInstId)}</b> (${escapeTelegramHtml(
+                  s.sector
+                )}, Vol 24h ${formatVol(s.volume24hUsdt)}): ${escapeTelegramHtml(s.reason)}`
             )
             .join('\n')
         : '\n\n✅ Watchlist bien balanceada. Sin reemplazos necesarios.';

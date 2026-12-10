@@ -1242,12 +1242,12 @@ export class UpstashRedisService {
       tradeOpen: true,
       tradeClose: true,
       killSwitch: true,
-      criticalError: false,
-      healthCheckFail: false,
+      criticalError: true,
+      healthCheckFail: true,
       dailySummary: false,
-      strategyRecommendation: false,
+      strategyRecommendation: true,
       watchlistReview: true,
-      lifecycle: false,
+      lifecycle: true,
     };
 
     const [userHash, globalHash, adminHash] = await Promise.all([
