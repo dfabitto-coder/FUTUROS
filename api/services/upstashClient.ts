@@ -562,7 +562,7 @@ export class UpstashRedisService {
     deletedCount: number;
     message: string;
   }> {
-    const keysToDelete: string[] = ['logs_recientes', 'ordenes_recientes'];
+    const keysToDelete: string[] = ['logs_recientes', 'logs_criticos', 'ordenes_recientes'];
     const pairs = [
       'BTC-USDT-SWAP',
       'ETH-USDT-SWAP',
@@ -1525,20 +1525,33 @@ export class UpstashRedisService {
   }
 
   public async pushLog(entry: LogEntry): Promise<void> {
-    await this.lpush('logs_recientes', JSON.stringify(entry), 500, 86400 * 365 * 10);
+    const serialized = JSON.stringify(entry);
+    await this.lpush('logs_recientes', serialized, 500, 86400 * 365 * 10);
+    if (entry.level === 'ERROR' || entry.level === 'KILL') {
+      await this.lpush('logs_criticos', serialized, 50, 86400 * 30);
+    }
   }
 
-  public async getRecentLogs(limit = 200): Promise<LogEntry[]> {
-    const raw = await this.lrange('logs_recientes', 0, limit - 1);
-    const out: LogEntry[] = [];
-    for (const r of raw) {
+  public async getRecentLogs(limit = 200, bypassCache = false): Promise<LogEntry[]> {
+    const [localRaw, criticalRaw] = await Promise.all([
+      this.lrange('logs_recientes', 0, limit - 1, bypassCache),
+      this.lrange('logs_criticos', 0, Math.min(limit, 50) - 1, bypassCache),
+    ]);
+    const dedup = new Map<string, LogEntry>();
+    for (const r of [...localRaw, ...criticalRaw]) {
       try {
-        out.push(JSON.parse(r));
+        const parsed = JSON.parse(r) as LogEntry;
+        const key = parsed.id || `${parsed.ts}:${parsed.component}:${parsed.message}`;
+        if (!dedup.has(key)) {
+          dedup.set(key, parsed);
+        }
       } catch {
         // ignore
       }
     }
-    return out;
+    return Array.from(dedup.values())
+      .sort((a, b) => b.ts - a.ts)
+      .slice(0, limit);
   }
 
   public async pushOrder(order: OrderRecord): Promise<void> {

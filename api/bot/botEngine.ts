@@ -1546,7 +1546,11 @@ export class BotEngine {
     });
 
     if (decision.action === 'KILL' && decision.reason) {
-      await this.triggerKillSwitch(decision.reason, skipPersist);
+      const detailedReason =
+        decision.ruleNumber === 4 && this.lastError
+          ? `${decision.reason} Último error: ${this.lastError.slice(0, 300)}`
+          : decision.reason;
+      await this.triggerKillSwitch(detailedReason, skipPersist);
     } else if (
       decision.action === 'PAUSE_COOLDOWN' &&
       decision.reason &&
@@ -1724,6 +1728,7 @@ export class BotEngine {
     this.activeUserEmail = userEmail;
     this.state = 'STOPPED';
     this.killReason = null;
+    this.lastError = null;
     this.cooldownUntil = null;
     this.consecutiveLosses = 0;
     orderExecutor.resetConsecutiveErrors();
@@ -3541,6 +3546,10 @@ export class BotEngine {
       if (savedState.openPositions) {
         positionManager.setInitialPositions(savedState.openPositions);
       }
+      orderExecutor.hydrateRiskCounters({
+        consecutiveErrors: savedState.consecutiveOrderErrors,
+        orderTimestamps: savedState.orderTimestamps,
+      });
     }
     
     if (this.watchlist.length > 0 && !this.watchlist.includes(this.activeInstId)) {
@@ -3569,7 +3578,7 @@ export class BotEngine {
     const balance = await okxRest.getAccountBalance(this.activeUserId, this.mode, openPositions, fresh);
     const [status, recentLogs, mergedOrders, dailyStats, selfAdaptationStatus] = await Promise.all([
       this.getStatusSnapshot(balance, this.activeUserId),
-      upstash.getRecentLogs(60),
+      upstash.getRecentLogs(60, fresh),
       okxRest.getOrdersHistory(this.activeUserId, this.mode, fresh),
       upstash.getDailyStats(undefined, fresh, this.mode),
       this.getSelfAdaptationStatus(),
@@ -3656,6 +3665,8 @@ export class BotEngine {
       killReason: this.killReason,
       cooldownUntil: this.cooldownUntil,
       consecutiveLosses: this.consecutiveLosses,
+      consecutiveOrderErrors: orderExecutor.getConsecutiveErrors(),
+      orderTimestamps: orderExecutor.getOrderTimestamps(),
       lastProcessedCandleTs: this.lastProcessedCandleTs,
       openPositions: positionManager.getOpenPositions(),
       activeInstId: this.activeInstId,
