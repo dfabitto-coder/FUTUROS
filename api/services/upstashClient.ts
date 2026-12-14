@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import zlib from 'zlib';
 import {
@@ -43,8 +44,7 @@ interface StoredValue {
 export const VAULT_COOKIE_NAME = 'bot_okx_vault';
 
 const CANDIDATE_SNAPSHOT_FILES = [
-  path.resolve(process.cwd(), '.upstash-redis-store.json'),
-  '/tmp/.upstash-redis-store.json',
+  path.join(os.tmpdir(), '.upstash-redis-store.json'),
 ];
 
 function isLocalOnlyKey(key: string): boolean {
@@ -146,7 +146,11 @@ export class UpstashRedisService {
 
   private loadLocalSnapshot(): void {
     const remoteEnabled = this.isRemoteConfigured();
-    for (const filePath of CANDIDATE_SNAPSHOT_FILES) {
+    const filesToLoad =
+      remoteEnabled && process.env.VERCEL
+        ? CANDIDATE_SNAPSHOT_FILES.filter((p) => p.startsWith('/tmp/'))
+        : CANDIDATE_SNAPSHOT_FILES;
+    for (const filePath of filesToLoad) {
       try {
         if (fs.existsSync(filePath)) {
           const raw = fs.readFileSync(filePath, 'utf8');
@@ -1053,42 +1057,56 @@ export class UpstashRedisService {
 
   public async getDecryptedOkxCredentials(
     userId: string,
-    mode: TradingMode
+    mode: TradingMode,
+    bypassCache = false
   ): Promise<{ apiKey: string; secretKey: string; passphrase: string } | null> {
-    const candidateKeys: string[] = [
-      `credenciales:global:${mode}`,
-      `credenciales:${userId}:${mode}`,
-      `credenciales:usr_admin_default:${mode}`,
-    ];
+    const candidateKeys = Array.from(
+      new Set([
+        `credenciales:${userId}:${mode}`,
+        `credenciales:global:${mode}`,
+        `credenciales:usr_admin_default:${mode}`,
+      ])
+    );
 
-    for (const key of candidateKeys) {
-      const entry = this.checkExpiry(key);
-      if (entry && entry.type === 'hash' && entry.value) {
-        const hash = entry.value as Record<string, string>;
-        if (hash.apiKeyEnc && hash.secretKeyEnc && hash.passphraseEnc) {
-          const apiKey = decryptSecret(hash.apiKeyEnc).trim();
-          const secretKey = decryptSecret(hash.secretKeyEnc).trim();
-          const passphrase = decryptSecret(hash.passphraseEnc).trim();
-          if (apiKey && secretKey && passphrase) {
-            return { apiKey, secretKey, passphrase };
-          }
-        }
-      }
-    }
+    const hashes = await Promise.all(
+      candidateKeys.map((key) => this.hgetall(key, bypassCache))
+    );
 
-    for (const key of candidateKeys) {
-      const hash = await this.hgetall(key);
+    const validCandidates: Array<{
+      hash: Record<string, string>;
+      updatedAt: number;
+      creds: { apiKey: string; secretKey: string; passphrase: string };
+    }> = [];
+
+    for (const hash of hashes) {
       if (hash && hash.apiKeyEnc && hash.secretKeyEnc && hash.passphraseEnc) {
         const apiKey = decryptSecret(hash.apiKeyEnc).trim();
         const secretKey = decryptSecret(hash.secretKeyEnc).trim();
         const passphrase = decryptSecret(hash.passphraseEnc).trim();
         if (apiKey && secretKey && passphrase) {
-          await this.hset(`credenciales:global:${mode}`, hash, undefined, true);
-          await this.hset(`credenciales:${userId}:${mode}`, hash, undefined, true);
-          await this.hset(`credenciales:usr_admin_default:${mode}`, hash, undefined, true);
-          return { apiKey, secretKey, passphrase };
+          validCandidates.push({
+            hash,
+            updatedAt: Number(hash.updatedAt || 0),
+            creds: { apiKey, secretKey, passphrase },
+          });
         }
       }
+    }
+
+    if (validCandidates.length > 0) {
+      validCandidates.sort((a, b) => b.updatedAt - a.updatedAt);
+      const newest = validCandidates[0];
+      for (const key of candidateKeys) {
+        const existing = this.checkExpiry(key);
+        const existingTs =
+          existing && existing.type === 'hash' && existing.value
+            ? Number((existing.value as Record<string, string>).updatedAt || 0)
+            : -1;
+        if (existingTs < newest.updatedAt) {
+          await this.hset(key, newest.hash, undefined, true);
+        }
+      }
+      return newest.creds;
     }
 
     if (
