@@ -1322,6 +1322,13 @@ export class OkxRestClient {
       };
     }
 
+    if (!liveTicker || !(liveTicker.last > 0)) {
+      return {
+        ok: false,
+        error: `No se pudo obtener cotización en vivo de OKX (${params.mode.toUpperCase()}) para ${params.instId}. Entrada abortada para evitar SL/TP con precios obsoletos.`,
+      };
+    }
+
     const validSz = this.roundSizeToLotSz(params.sz, inst);
 
     const safeTick = inst.tickSz > 0 ? inst.tickSz : 0.01;
