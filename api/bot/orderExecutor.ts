@@ -71,7 +71,13 @@ export class OrderExecutor {
     riskProfile?: RiskProfile;
     timeframe?: string;
     entryContext?: TradeEntryContext;
-  }): Promise<{ ok: boolean; order?: OrderRecord; error?: string; alreadyProcessedOnCandle?: boolean }> {
+  }): Promise<{
+    ok: boolean;
+    order?: OrderRecord;
+    error?: string;
+    alreadyProcessedOnCandle?: boolean;
+    skippedInstrumentUnavailable?: boolean;
+  }> {
     const clOrdId = this.generateClOrdId(params.instId, params.side, params.candleTs);
     const orderSide: 'buy' | 'sell' = params.side === 'long' ? 'buy' : 'sell';
 
@@ -92,9 +98,10 @@ export class OrderExecutor {
       reason: params.reason,
     });
 
-    // Only retry if it was a transient network failure (not duplicate-on-candle or deterministic OKX rejection)
+    // Only retry if it was a transient network failure (not duplicate-on-candle, unavailable instrument, or deterministic OKX rejection)
     const isDeterministicRejection =
       res.alreadyProcessedOnCandle ||
+      res.skippedInstrumentUnavailable ||
       (res.error &&
         (res.error.startsWith('Error 5') ||
           res.error.includes('credenciales') ||
@@ -160,6 +167,14 @@ export class OrderExecutor {
         ok: false,
         alreadyProcessedOnCandle: true,
         error: res.error || 'Señal ya ejecutada previamente en esta vela.',
+      };
+    }
+
+    if (res.skippedInstrumentUnavailable) {
+      return {
+        ok: false,
+        skippedInstrumentUnavailable: true,
+        error: res.error || `Instrumento ${params.instId} no disponible en OKX ${params.mode.toUpperCase()}.`,
       };
     }
 

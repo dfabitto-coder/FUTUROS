@@ -1302,8 +1302,17 @@ export class BotEngine {
         const dupMsg = execRes.error || 'Señal ya ejecutada previamente en esta vela.';
         await this.log('INFO', 'OrderExecutor', dupMsg);
         return { executed: false, message: dupMsg };
+      } else if (execRes.skippedInstrumentUnavailable) {
+        const skipMsg =
+          execRes.error ||
+          `Par ${instId} no disponible en OKX ${this.mode.toUpperCase()}; omitiendo entrada.`;
+        await this.log('WARN', 'OrderExecutor', skipMsg);
+        return { executed: false, message: skipMsg };
       } else {
-        this.lastError = execRes.error || 'Error enviando orden a OKX';
+        const rawErr = execRes.error || 'Error enviando orden a OKX';
+        this.lastError = rawErr.includes(instId)
+          ? rawErr
+          : `[${instId} ${signal.side.toUpperCase()}] ${rawErr}`;
         await this.log('ERROR', 'OKX_API', this.lastError);
         await this.periodicRiskAndHealthCheck(skipPersist);
         if (!skipPersist) {

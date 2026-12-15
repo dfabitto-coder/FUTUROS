@@ -104,6 +104,10 @@ export class OkxRestClient {
   private ordersHistoryCache: Map<string, { orders: OrderRecord[]; ts: number }> = new Map();
   private candlesMemoryCache: Map<string, { candles: Candle[]; ts: number }> = new Map();
   private instrumentInfoCache: Map<string, { info: InstrumentInfo; ts: number }> = new Map();
+  private instrumentTradabilityCache: Map<
+    string,
+    { tradable: boolean; reason?: string; ts: number }
+  > = new Map();
   private swapTickersCache: {
     ts: number;
     tickers: Array<{
@@ -772,9 +776,13 @@ export class OkxRestClient {
     return generateDeterministicCandles(instId, bar, totalCandles);
   }
 
-  // 5. GET /api/v5/public/instruments?instType=SWAP&instId=... (cached 1h in memory)
-  public async getInstrumentInfo(instId: string): Promise<InstrumentInfo> {
-    const cached = this.instrumentInfoCache.get(instId);
+  // 5. GET /api/v5/public/instruments?instType=SWAP&instId=... (cached 1h in memory per mode)
+  public async getInstrumentInfo(
+    instId: string,
+    mode: TradingMode = 'live'
+  ): Promise<InstrumentInfo> {
+    const cacheKey = `${mode}:${instId}`;
+    const cached = this.instrumentInfoCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < 60 * 60_000) {
       return cached.info;
     }
@@ -786,7 +794,9 @@ export class OkxRestClient {
       const url = `${OKX_BASE_URL}/api/v5/public/instruments?instType=${instType}&instId=${encodeURIComponent(
         instId
       )}`;
-      const res = await fetch(url, { signal: controller.signal });
+      const headers: Record<string, string> | undefined =
+        mode === 'demo' ? { 'x-simulated-trading': '1' } : undefined;
+      const res = await fetch(url, { signal: controller.signal, headers });
       clearTimeout(timeout);
 
       if (res.ok) {
@@ -813,7 +823,7 @@ export class OkxRestClient {
             sector: getSectorForInstrument(instId),
           };
           registerDynamicContractValue(item.instId, info.ctVal);
-          this.instrumentInfoCache.set(instId, { info, ts: Date.now() });
+          this.instrumentInfoCache.set(cacheKey, { info, ts: Date.now() });
           return info;
         }
       }
@@ -834,6 +844,69 @@ export class OkxRestClient {
         sector: getSectorForInstrument(instId),
       }
     );
+  }
+
+  /**
+   * Verifies if an instrument is actively listed and tradable in the target OKX environment
+   * (`demo` with x-simulated-trading: 1, or `live` without it). Fails open on network errors.
+   */
+  public async checkInstrumentTradable(
+    instId: string,
+    mode: TradingMode
+  ): Promise<{ tradable: boolean; reason?: string }> {
+    const cacheKey = `${mode}:${instId}`;
+    const cached = this.instrumentTradabilityCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < 15 * 60_000) {
+      return { tradable: cached.tradable, reason: cached.reason };
+    }
+
+    try {
+      const instType = instId.endsWith('-SWAP') ? 'SWAP' : 'SPOT';
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3500);
+      const url = `${OKX_BASE_URL}/api/v5/public/instruments?instType=${instType}&instId=${encodeURIComponent(
+        instId
+      )}`;
+      const headers: Record<string, string> | undefined =
+        mode === 'demo' ? { 'x-simulated-trading': '1' } : undefined;
+      const res = await fetch(url, { signal: controller.signal, headers });
+      clearTimeout(timeout);
+
+      if (res.ok) {
+        const json = (await res.json()) as {
+          code: string;
+          msg?: string;
+          data?: Array<{ instId: string; state?: string }>;
+        };
+        if (json.code === '51001' || json.code === '51087') {
+          const reason = `Par ${instId} no listado o cancelado en OKX ${mode.toUpperCase()} (código ${json.code}). Omitido automáticamente.`;
+          this.instrumentTradabilityCache.set(cacheKey, {
+            tradable: false,
+            reason,
+            ts: Date.now(),
+          });
+          return { tradable: false, reason };
+        }
+        if (json.code === '0') {
+          const item = json.data?.[0];
+          if (!item || (item.state && item.state !== 'live')) {
+            const stateLabel = item?.state || 'no listado';
+            const reason = `Par ${instId} no disponible para operar en OKX ${mode.toUpperCase()} (estado: ${stateLabel}). Omitido automáticamente.`;
+            this.instrumentTradabilityCache.set(cacheKey, {
+              tradable: false,
+              reason,
+              ts: Date.now(),
+            });
+            return { tradable: false, reason };
+          }
+          this.instrumentTradabilityCache.set(cacheKey, { tradable: true, ts: Date.now() });
+          return { tradable: true };
+        }
+      }
+    } catch {
+      // Fail open on transient network errors so valid live trades are never blocked
+    }
+    return { tradable: true };
   }
 
   /**
@@ -945,16 +1018,20 @@ export class OkxRestClient {
 
   /**
    * Fetches real-time ticker prices (un-cached) from GET /api/v5/market/ticker?instId=...
-   * Used right before market order placement so attachAlgoOrds SL/TP match live market price.
+   * Sends `x-simulated-trading: 1` when mode === 'demo' so SL/TP match the exact OKX book
+   * where the market order will execute (DEMO in demo, REAL in live).
    */
   public async getLiveTickerPrice(
-    instId: string
+    instId: string,
+    mode: TradingMode = 'live'
   ): Promise<{ last: number; askPx: number; bidPx: number } | null> {
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 3000);
       const url = `${OKX_BASE_URL}/api/v5/market/ticker?instId=${encodeURIComponent(instId)}`;
-      const res = await fetch(url, { signal: controller.signal });
+      const headers: Record<string, string> | undefined =
+        mode === 'demo' ? { 'x-simulated-trading': '1' } : undefined;
+      const res = await fetch(url, { signal: controller.signal, headers });
       clearTimeout(timeout);
 
       if (res.ok) {
@@ -1149,6 +1226,7 @@ export class OkxRestClient {
     order?: OrderRecord;
     error?: string;
     alreadyProcessedOnCandle?: boolean;
+    skippedInstrumentUnavailable?: boolean;
   }> {
     // 1. Check idempotency first (survives Serverless cold starts even when confirmedOrderCache is empty)
     const idemp = await this.checkOrderExistsByClOrdId(
@@ -1226,13 +1304,24 @@ export class OkxRestClient {
       }
     }
 
-    // 4. Query GET /api/v5/public/instruments?instType=SWAP and round `sz` to exact multiple of `lotSz`.
-    // Also fetch live ticker price (un-cached) so SL/TP on market orders are anchored to live market price
-    // instead of stale closed-candle prices (prevents OKX Error 51050/51051 and SL/TP drift).
-    const [inst, liveTicker] = await Promise.all([
-      this.getInstrumentInfo(params.instId),
-      this.getLiveTickerPrice(params.instId),
+    // 4. Verify instrument is actively listed in target mode (DEMO or LIVE), fetch exact specs,
+    // and fetch un-cached live ticker from that same OKX book so SL/TP never violate 51050/51053.
+    const [tradability, inst, liveTicker] = await Promise.all([
+      this.checkInstrumentTradable(params.instId, params.mode),
+      this.getInstrumentInfo(params.instId, params.mode),
+      this.getLiveTickerPrice(params.instId, params.mode),
     ]);
+
+    if (!tradability.tradable) {
+      return {
+        ok: false,
+        skippedInstrumentUnavailable: true,
+        error:
+          tradability.reason ||
+          `Par ${params.instId} no disponible en OKX ${params.mode.toUpperCase()}.`,
+      };
+    }
+
     const validSz = this.roundSizeToLotSz(params.sz, inst);
 
     const safeTick = inst.tickSz > 0 ? inst.tickSz : 0.01;
@@ -1255,8 +1344,8 @@ export class OkxRestClient {
       const lowerRef = Math.min(liveTicker.last, liveTicker.bidPx);
 
       if (params.posSide === 'long') {
-        validSlPx = roundPriceToTick(anchorPx * (1 - slDistRatio), safeTick);
-        validTpPx = roundPriceToTick(anchorPx * (1 + tpDistRatio), safeTick);
+        validSlPx = roundPriceToTick(lowerRef * (1 - slDistRatio), safeTick);
+        validTpPx = roundPriceToTick(upperRef * (1 + tpDistRatio), safeTick);
         if (validTpPx <= upperRef) {
           validTpPx = roundPriceToTick(upperRef + safeTick * 2, safeTick);
         }
@@ -1264,8 +1353,8 @@ export class OkxRestClient {
           validSlPx = roundPriceToTick(Math.max(safeTick, lowerRef - safeTick * 2), safeTick);
         }
       } else {
-        validSlPx = roundPriceToTick(anchorPx * (1 + slDistRatio), safeTick);
-        validTpPx = roundPriceToTick(anchorPx * (1 - tpDistRatio), safeTick);
+        validSlPx = roundPriceToTick(upperRef * (1 + slDistRatio), safeTick);
+        validTpPx = roundPriceToTick(lowerRef * (1 - tpDistRatio), safeTick);
         if (validTpPx >= lowerRef) {
           validTpPx = roundPriceToTick(Math.max(safeTick, lowerRef - safeTick * 2), safeTick);
         }
@@ -1407,6 +1496,18 @@ export class OkxRestClient {
 
       lastError = res.error || 'Error desconocido en OKX API';
       const sCode = res.sCode || '';
+      if (sCode === '51087' || sCode === '51001') {
+        this.instrumentTradabilityCache.set(`${params.mode}:${params.instId}`, {
+          tradable: false,
+          reason: `Par ${params.instId} no listado o cancelado en OKX ${params.mode.toUpperCase()} (${lastError}). Omitido automáticamente.`,
+          ts: Date.now(),
+        });
+        return {
+          ok: false,
+          skippedInstrumentUnavailable: true,
+          error: lastError,
+        };
+      }
       // Only try fallback payload if error is posSide/algo parameter related (51000)
       if (sCode && sCode !== '51000') {
         break;
