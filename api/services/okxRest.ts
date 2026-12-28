@@ -1111,6 +1111,8 @@ export class OkxRestClient {
     accFillSz?: number;
     fee?: number;
     pnl?: number;
+    confirmedSlPx?: number;
+    confirmedTpPx?: number;
     error?: string;
   }> {
     const query = params.ordId
@@ -1128,11 +1130,26 @@ export class OkxRestClient {
         accFillSz: string;
         fee: string;
         pnl: string;
+        attachAlgoOrds?: Array<{
+          attachAlgoId?: string;
+          tpTriggerPx?: string;
+          slTriggerPx?: string;
+        }>;
       }>
     >(params.userId, params.mode, 'GET', path);
 
     if (res.ok && Array.isArray(res.data) && res.data.length > 0) {
       const d = res.data[0];
+      let confirmedSlPx: number | undefined;
+      let confirmedTpPx: number | undefined;
+      if (Array.isArray(d.attachAlgoOrds)) {
+        for (const algo of d.attachAlgoOrds) {
+          const sl = Number(algo?.slTriggerPx || 0);
+          const tp = Number(algo?.tpTriggerPx || 0);
+          if (Number.isFinite(sl) && sl > 0) confirmedSlPx = sl;
+          if (Number.isFinite(tp) && tp > 0) confirmedTpPx = tp;
+        }
+      }
       return {
         found: true,
         ordId: d.ordId,
@@ -1141,9 +1158,55 @@ export class OkxRestClient {
         accFillSz: Number(d.accFillSz || 0),
         fee: Number(d.fee || 0),
         pnl: Number(d.pnl || 0),
+        confirmedSlPx,
+        confirmedTpPx,
       };
     }
     return { found: false, error: res.error };
+  }
+
+  private async getPendingAlgoSlTpOnExchange(params: {
+    userId: string;
+    mode: TradingMode;
+    instId: string;
+    posSide: 'long' | 'short';
+  }): Promise<{ confirmedSlPx?: number; confirmedTpPx?: number }> {
+    let confirmedSlPx: number | undefined;
+    let confirmedTpPx: number | undefined;
+    try {
+      for (const ordType of ['oco', 'conditional']) {
+        const pendingRes = await this.requestPrivate<
+          Array<{
+            algoId?: string;
+            instId?: string;
+            posSide?: string;
+            slTriggerPx?: string;
+            tpTriggerPx?: string;
+          }>
+        >(
+          params.userId,
+          params.mode,
+          'GET',
+          `/api/v5/trade/orders-algo-pending?instType=SWAP&instId=${encodeURIComponent(
+            params.instId
+          )}&ordType=${ordType}`
+        );
+        if (pendingRes.ok && Array.isArray(pendingRes.data)) {
+          for (const algo of pendingRes.data) {
+            if (!algo.posSide || algo.posSide === 'net' || algo.posSide === params.posSide) {
+              const sl = Number(algo.slTriggerPx || 0);
+              const tp = Number(algo.tpTriggerPx || 0);
+              if (!confirmedSlPx && Number.isFinite(sl) && sl > 0) confirmedSlPx = sl;
+              if (!confirmedTpPx && Number.isFinite(tp) && tp > 0) confirmedTpPx = tp;
+            }
+          }
+        }
+        if (confirmedSlPx && confirmedTpPx) break;
+      }
+    } catch {
+      // If lookup fails, leave values undefined rather than faking confirmation
+    }
+    return { confirmedSlPx, confirmedTpPx };
   }
 
   public async checkOrderExistsByClOrdId(
@@ -1183,6 +1246,8 @@ export class OkxRestClient {
           ordType: 'market',
           sz: details.accFillSz || 0,
           px: details.avgPx || 0,
+          stopLossPx: details.confirmedSlPx,
+          takeProfitPx: details.confirmedTpPx,
           state: 'filled',
           fee: Math.abs(details.fee || 0),
           pnl: details.pnl,
@@ -1252,8 +1317,8 @@ export class OkxRestClient {
             posSide: params.posSide,
             sz: idemp.order.sz > 0 ? idemp.order.sz : params.sz,
             px: idemp.order.px > 0 ? idemp.order.px : params.entryPx,
-            stopLossPx: params.stopLossPx,
-            takeProfitPx: params.takeProfitPx,
+            stopLossPx: idemp.order.stopLossPx,
+            takeProfitPx: idemp.order.takeProfitPx,
             strategyId: params.strategyId,
             reason: params.reason,
           }
@@ -1410,11 +1475,9 @@ export class OkxRestClient {
     };
 
     const candidatePayloads: Array<Record<string, unknown>> = [
-      // 1. Primary: matches detected posMode + user's configured tdMode + SL/TP attached
+      // 1. Primary: matches detected posMode + user's configured tdMode + SL/TP attached (NEVER open naked positions)
       buildOrderPayload(primaryIsLongShort, tdMode, true),
-      // 2. Fallback if attachAlgoOrds is restricted on instrument/mode
-      buildOrderPayload(primaryIsLongShort, tdMode, false),
-      // 3. Fallback if posMode changed on OKX since cache
+      // 2. Fallback if posMode changed on OKX since cache (still strictly WITH SL/TP attached)
       buildOrderPayload(!primaryIsLongShort, tdMode, true),
     ];
 
@@ -1434,6 +1497,8 @@ export class OkxRestClient {
         let fillPx = refEntryPx;
         let fillSz = validSz;
         let fillFee = Number((validSz * inst.ctVal * refEntryPx * 0.0005).toFixed(4));
+        let confirmedSlPx: number | undefined;
+        let confirmedTpPx: number | undefined;
 
         for (let attempt = 0; attempt < 3; attempt++) {
           const details = await this.getOrderDetailsFromExchange({
@@ -1443,6 +1508,8 @@ export class OkxRestClient {
             ordId,
           });
           if (details.found) {
+            if (details.confirmedSlPx) confirmedSlPx = details.confirmedSlPx;
+            if (details.confirmedTpPx) confirmedTpPx = details.confirmedTpPx;
             if (details.state === 'filled') {
               confirmedState = 'filled';
               if (details.avgPx && details.avgPx > 0) fillPx = details.avgPx;
@@ -1478,6 +1545,27 @@ export class OkxRestClient {
           };
         }
 
+        // Confirm active SL/TP algo orders directly from OKX before recording them
+        if (!confirmedSlPx || !confirmedTpPx) {
+          const pendingAlgo = await this.getPendingAlgoSlTpOnExchange({
+            userId: params.userId,
+            mode: params.mode,
+            instId: params.instId,
+            posSide: params.posSide,
+          });
+          if (!confirmedSlPx && pendingAlgo.confirmedSlPx) {
+            confirmedSlPx = pendingAlgo.confirmedSlPx;
+          }
+          if (!confirmedTpPx && pendingAlgo.confirmedTpPx) {
+            confirmedTpPx = pendingAlgo.confirmedTpPx;
+          }
+        }
+
+        const algoTag =
+          confirmedSlPx && confirmedTpPx
+            ? 'SL/TP confirmado OKX'
+            : 'ALERTA: SL/TP no confirmado en OKX';
+
         const ord: OrderRecord = {
           ordId,
           clOrdId: params.clOrdId,
@@ -1487,11 +1575,11 @@ export class OkxRestClient {
           ordType: 'market',
           sz: fillSz,
           px: fillPx,
-          stopLossPx: validSlPx,
-          takeProfitPx: validTpPx,
+          stopLossPx: confirmedSlPx,
+          takeProfitPx: confirmedTpPx,
           state: 'filled',
           fee: fillFee,
-          reason: `${params.reason} [tdMode=${tdMode}, lotSz=${inst.lotSz}]`,
+          reason: `${params.reason} [tdMode=${tdMode}, lotSz=${inst.lotSz}, ${algoTag}]`,
           mode: params.mode,
           strategyId: params.strategyId,
           createdAt: Date.now(),

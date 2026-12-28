@@ -1277,21 +1277,32 @@ export class BotEngine {
 
         await this.reconcilePositionsWithOkx(skipPersist);
 
+        const slLabel =
+          execRes.order.stopLossPx && execRes.order.stopLossPx > 0
+            ? String(execRes.order.stopLossPx)
+            : 'NO CONFIRMADO EN OKX';
+        const tpLabel =
+          execRes.order.takeProfitPx && execRes.order.takeProfitPx > 0
+            ? String(execRes.order.takeProfitPx)
+            : 'NO CONFIRMADO EN OKX';
+
         const msg = `Orden ${signal.side.toUpperCase()} ejecutada (filled) en OKX (${instId}): ordId=${
           execRes.order.ordId
-        } | sz=${execRes.order.sz} @ ${execRes.order.px || signal.entryPx} | SL=${
-          execRes.order.stopLossPx || signal.stopLossPx
-        } | TP=${execRes.order.takeProfitPx || signal.takeProfitPx}`;
-        await this.log('SIGNAL', 'OrderExecutor', msg);
+        } | sz=${execRes.order.sz} @ ${execRes.order.px || signal.entryPx} | SL=${slLabel} | TP=${tpLabel}`;
+        await this.log(
+          slLabel === 'NO CONFIRMADO EN OKX' || tpLabel === 'NO CONFIRMADO EN OKX'
+            ? 'WARN'
+            : 'SIGNAL',
+          'OrderExecutor',
+          msg
+        );
         await telegramNotifier.notify(
           this.activeUserId,
           'tradeOpen',
           `Apertura de Posición ${signal.side.toUpperCase()} (${instId})`,
           `Par: ${instId}\nLado: ${signal.side.toUpperCase()}\nPrecio Entrada: ${
             execRes.order.px || signal.entryPx
-          }\nTamaño: ${execRes.order.sz} contratos\nSL: ${
-            execRes.order.stopLossPx || signal.stopLossPx
-          } | TP: ${execRes.order.takeProfitPx || signal.takeProfitPx}\nModo: ${this.mode.toUpperCase()}`
+          }\nTamaño: ${execRes.order.sz} contratos\nSL: ${slLabel} | TP: ${tpLabel}\nModo: ${this.mode.toUpperCase()}`
         );
         if (!skipPersist) {
           await this.persistState();
@@ -1437,21 +1448,34 @@ export class BotEngine {
       // Immediately reconcile with GET /api/v5/account/positions on OKX
       await this.reconcilePositionsWithOkx();
 
+      const manualSlLabel =
+        execRes.order.stopLossPx && execRes.order.stopLossPx > 0
+          ? String(execRes.order.stopLossPx)
+          : 'NO CONFIRMADO EN OKX';
+      const manualTpLabel =
+        execRes.order.takeProfitPx && execRes.order.takeProfitPx > 0
+          ? String(execRes.order.takeProfitPx)
+          : 'NO CONFIRMADO EN OKX';
+
       const msg = `Orden ${params.side.toUpperCase()} ejecutada (filled) en OKX (${
         params.instId
       }): ordId=${execRes.order.ordId} | sz=${execRes.order.sz} (lotSz=${instrument.lotSz}) @ ${
         execRes.order.px || currentPrice
-      } | tdMode=${tdMode}`;
-      await this.log('SIGNAL', 'OrderExecutor', msg);
+      } | tdMode=${tdMode} | SL=${manualSlLabel} | TP=${manualTpLabel}`;
+      await this.log(
+        manualSlLabel === 'NO CONFIRMADO EN OKX' || manualTpLabel === 'NO CONFIRMADO EN OKX'
+          ? 'WARN'
+          : 'SIGNAL',
+        'OrderExecutor',
+        msg
+      );
       await telegramNotifier.notify(
         params.userId,
         'tradeOpen',
         `Apertura de Posición ${params.side.toUpperCase()} (${params.instId})`,
         `Par: ${params.instId}\nLado: ${params.side.toUpperCase()}\nPrecio Entrada: ${
           execRes.order.px || currentPrice
-        }\nTamaño: ${execRes.order.sz} contratos\nMargen: ${tdMode.toUpperCase()}\nSL: ${
-          execRes.order.stopLossPx || stopLossPx
-        } | TP: ${execRes.order.takeProfitPx || takeProfitPx}\nModo: ${this.mode.toUpperCase()}`
+        }\nTamaño: ${execRes.order.sz} contratos\nMargen: ${tdMode.toUpperCase()}\nSL: ${manualSlLabel} | TP: ${manualTpLabel}\nModo: ${this.mode.toUpperCase()}`
       );
       await this.persistState();
       this.broadcastSnapshot();
